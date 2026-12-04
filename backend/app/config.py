@@ -26,6 +26,11 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000"
     agent_timeout_seconds: int = 90
     orchestrator_timeout_seconds: int = 600
+    # JWT signing secret — set a long random value in backend/.env for production.
+    # Default is for local development only and must never be exposed to the frontend.
+    secret_key: str = "launchpilot-dev-secret-change-me-in-production"
+    access_token_expire_minutes: int = 1440
+    jwt_algorithm: str = "HS256"
 
     @property
     def cors_origin_list(self) -> list[str]:
