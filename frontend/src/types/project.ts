@@ -1,4 +1,4 @@
-export type IndustryType =
+export type PredefinedIndustryType =
   | "B2B SaaS"
   | "FinTech"
   | "HealthTech"
@@ -9,6 +9,8 @@ export type IndustryType =
   | "Logistics & Supply Chain"
   | "Other";
 
+export type IndustryType = PredefinedIndustryType | (string & {});
+
 export type PlatformType =
   | "Web Application (SaaS)"
   | "Mobile App (iOS & Android)"
@@ -17,11 +19,7 @@ export type PlatformType =
   | "Browser Extension"
   | "Desktop Software";
 
-export type BudgetType =
-  | "< $10,000 (Bootstrapped)"
-  | "$10,000 - $50,000 (Pre-Seed / Angel)"
-  | "$50,000 - $250,000 (Seed Funded)"
-  | "$250,000+ (Series A / Venture)";
+export type BudgetType = number | string;
 
 export type AgentTabId =
   | "ceo"
@@ -140,13 +138,19 @@ export interface Project {
   idea: string;
   industry: IndustryType;
   targetAudience: string;
-  budget: BudgetType;
+  budget: number | string;
+  budgetAmount?: number | null;
+  budget_amount?: number | null;
+  budgetCurrency?: string;
+  budget_currency?: string;
   platform: PlatformType;
   createdAt: string;
   status: string;
   execution_status?: string;
   isDemo?: boolean;
   is_demo?: boolean;
+  userId?: string | null;
+  user_id?: string | null;
   blueprint: ProjectBlueprint;
 }
 
@@ -155,6 +159,7 @@ export interface ProjectFormData {
   idea: string;
   industry: IndustryType;
   targetAudience: string;
-  budget: BudgetType;
+  budget: number;
+  budget_currency: string;
   platform: PlatformType;
 }

@@ -3,20 +3,25 @@
 from datetime import datetime, timezone
 import logging
 import uuid
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 from pydantic import ValidationError
+from sqlalchemy import or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_current_user
 from app.db.session import SessionLocal, get_db
-from app.models.project import Project
+from app.models.project import DEMO_PROJECT_IDS, Project
+from app.models.project_access import user_can_read_project, user_can_write_project
+from app.models.user import User
 from app.orchestration import (
     acquire_project_run,
     execute_orchestration_sync,
     get_project_status_details,
     is_project_running,
 )
-from app.reports.pdf_generator import generate_project_pdf
+from app.reports.pdf_generator import extract_blueprint_payload, generate_project_pdf
 from app.schemas.agent_blueprints import ConsolidatedProjectBlueprint
 from app.schemas.orchestration import (
     ProjectRunResponse,
@@ -33,6 +38,38 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["projects"])
 
 
+def _get_accessible_project_or_404(
+    project_id: str,
+    db: Session,
+    current_user: User,
+    *,
+    require_write: bool = False,
+) -> Project:
+    """Load a project and enforce read or write authorization."""
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Project with ID '{project_id}' was not found.",
+        )
+
+    # Hide existence of other users' private projects with a 404.
+    if not user_can_read_project(current_user, project):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Project with ID '{project_id}' was not found.",
+        )
+
+    # Demo projects are visible but read-only for regular users.
+    if require_write and not user_can_write_project(current_user, project):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demonstration projects are read-only.",
+        )
+
+    return project
+
+
 @router.post(
     "/projects",
     response_model=ProjectResponse,
@@ -42,8 +79,9 @@ router = APIRouter(tags=["projects"])
 def create_project(
     payload: ProjectCreate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict:
-    """Create a new startup project and persist it in SQLite."""
+    """Create a new startup project owned by the authenticated user."""
     try:
         project_id = f"proj-{uuid.uuid4().hex[:10]}"
         now_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -56,9 +94,12 @@ def create_project(
             target_audience=payload.target_audience,
             platform=payload.platform,
             budget=payload.budget,
+            budget_amount=payload.budget_amount,
+            budget_currency=payload.budget_currency,
             created_at=now_date,
             execution_status=payload.execution_status,
             agent_outputs=payload.agent_outputs or {},
+            user_id=current_user.id,
         )
 
         db.add(new_project)
@@ -78,13 +119,14 @@ def create_project(
 @router.get(
     "/projects",
     response_model=list[ProjectResponse],
-    summary="List all saved startup projects",
+    summary="List saved startup projects for the current user",
 )
 def list_projects(
     simulate_error: bool = False,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> list[dict]:
-    """Retrieve all saved projects from SQLite, sorted newest first."""
+    """List the current user's projects plus shared demonstration projects."""
     if simulate_error:
         logger.warning("Simulated HTTP 500 error triggered on GET /projects")
         raise HTTPException(
@@ -92,7 +134,18 @@ def list_projects(
             detail="Simulated backend service fault: internal database failure (HTTP 500).",
         )
     try:
-        projects = db.query(Project).order_by(Project.created_at.desc(), Project.id.desc()).all()
+        projects = (
+            db.query(Project)
+            .filter(
+                or_(
+                    Project.user_id == current_user.id,
+                    Project.id.in_(list(DEMO_PROJECT_IDS)),
+                    Project.id.like("proj-demo%"),
+                )
+            )
+            .order_by(Project.created_at.desc(), Project.id.desc())
+            .all()
+        )
         return [p.to_dict() for p in projects]
     except SQLAlchemyError as exc:
         logger.error("Failed to list projects from database: %s", exc)
@@ -110,15 +163,11 @@ def list_projects(
 def get_project(
     id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict:
-    """Retrieve details and agent blueprints of a specific project by ID."""
+    """Retrieve details and agent blueprints of an accessible project."""
     try:
-        project = db.query(Project).filter(Project.id == id).first()
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project with ID '{id}' was not found.",
-            )
+        project = _get_accessible_project_or_404(id, db, current_user, require_write=False)
         return project.to_dict()
     except HTTPException:
         raise
@@ -138,15 +187,11 @@ def get_project(
 def delete_project(
     id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict:
-    """Delete a startup project from SQLite."""
+    """Delete a project owned by the authenticated user (demos are protected)."""
     try:
-        project = db.query(Project).filter(Project.id == id).first()
-        if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project with ID '{id}' was not found.",
-            )
+        project = _get_accessible_project_or_404(id, db, current_user, require_write=True)
         db.delete(project)
         db.commit()
         return {
@@ -175,14 +220,10 @@ def run_project_workflow(
     id: str,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict:
     """Trigger the sequential 6-agent LangGraph orchestration pipeline."""
-    project = db.query(Project).filter(Project.id == id).first()
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Project with ID '{id}' was not found.",
-        )
+    project = _get_accessible_project_or_404(id, db, current_user, require_write=True)
 
     # Concurrency check: prevent duplicate runs for the same project
     if is_project_running(id) or project.execution_status == "in_progress":
@@ -224,15 +265,10 @@ def run_project_workflow(
 def get_project_run_status(
     id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict:
     """Retrieve the live progress and agent completion status of a project."""
-    project = db.query(Project).filter(Project.id == id).first()
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Project with ID '{id}' was not found.",
-        )
-
+    project = _get_accessible_project_or_404(id, db, current_user, require_write=False)
     return get_project_status_details(project)
 
 
@@ -251,14 +287,11 @@ def get_project_run_status(
 def export_project_pdf(
     id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> Response:
     """Export the validated multi-agent venture blueprint for a completed project as a PDF."""
-    project = db.query(Project).filter(Project.id == id).first()
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Project with ID '{id}' was not found.",
-        )
+    # Export is a read operation — allowed for own projects and demos.
+    project = _get_accessible_project_or_404(id, db, current_user, require_write=False)
 
     # Reject projects whose workflow has not completed successfully
     if project.execution_status != "completed":
@@ -270,8 +303,8 @@ def export_project_pdf(
             ),
         )
 
-    # Reject projects with missing or malformed agent outputs
-    raw_outputs = project.agent_outputs or {}
+    # Reject projects with missing or malformed agent outputs (excluding internal metadata like _orchestration)
+    raw_outputs = extract_blueprint_payload(project.agent_outputs)
     try:
         ConsolidatedProjectBlueprint.model_validate(raw_outputs)
     except ValidationError as val_err:
@@ -301,4 +334,3 @@ def export_project_pdf(
             "Content-Length": str(len(pdf_bytes)),
         },
     )
-

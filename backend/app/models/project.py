@@ -3,9 +3,20 @@
 from datetime import datetime, timezone
 import uuid
 from typing import Any
-from sqlalchemy import Column, JSON, String, Text
+from sqlalchemy import Column, Float, ForeignKey, JSON, String, Text
 
 from app.db.session import Base
+
+DEMO_PROJECT_IDS = frozenset(
+    {
+        "proj-fleetai-991",
+        "proj-medscribe-102",
+        "proj-legalclauser-204",
+        "proj-demo-mediconnect-301",
+        "proj-demo-cropsense-302",
+        "proj-demo-tripmate-303",
+    }
+)
 
 
 class Project(Base):
@@ -20,6 +31,8 @@ class Project(Base):
     target_audience = Column(String(255), nullable=False, default="")
     platform = Column(String(100), nullable=False, default="Web Application (SaaS)")
     budget = Column(String(100), nullable=False, default="")
+    budget_amount = Column(Float, nullable=True)
+    budget_currency = Column(String(10), nullable=False, default="USD")
     created_at = Column(
         String(50),
         nullable=False,
@@ -27,9 +40,16 @@ class Project(Base):
     )
     execution_status = Column(String(50), nullable=False, default="Ready")
     agent_outputs = Column(JSON, nullable=False, default=dict)
+    # Nullable for legacy/seed rows; ownership is enforced at the API layer.
+    user_id = Column(String(64), ForeignKey("users.id"), nullable=True, index=True)
+
+    def is_demo_project(self) -> bool:
+        """Return True for shared demonstration / seed projects."""
+        return bool(self.id.startswith("proj-demo") or self.id in DEMO_PROJECT_IDS)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert the project model instance to a dictionary with both naming conventions."""
+        demo = self.is_demo_project()
         data = {
             "id": self.id,
             "name": self.name,
@@ -41,13 +61,19 @@ class Project(Base):
             "targetAudience": self.target_audience,
             "platform": self.platform,
             "budget": self.budget,
+            "budget_amount": self.budget_amount,
+            "budgetAmount": self.budget_amount,
+            "budget_currency": (self.budget_currency or "USD").upper(),
+            "budgetCurrency": (self.budget_currency or "USD").upper(),
             "created_at": self.created_at,
             "createdAt": self.created_at,
             "execution_status": self.execution_status,
             "status": self.execution_status,
             "agent_outputs": self.agent_outputs or {},
             "blueprint": self.agent_outputs or {},
-            "is_demo": bool(self.id.startswith("proj-demo") or self.id in ["proj-fleetai-991", "proj-medscribe-102", "proj-legalclauser-204"]),
-            "isDemo": bool(self.id.startswith("proj-demo") or self.id in ["proj-fleetai-991", "proj-medscribe-102", "proj-legalclauser-204"]),
+            "is_demo": demo,
+            "isDemo": demo,
+            "user_id": self.user_id,
+            "userId": self.user_id,
         }
         return data

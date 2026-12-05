@@ -3,25 +3,34 @@
 from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.core.budget import (
+    DEFAULT_CURRENCY,
+    format_budget_with_currency,
+    normalize_currency_code,
+    parse_budget_value,
+)
+
 
 def generate_initial_blueprint(
     title: str,
     idea: str,
     industry: str,
     target_audience: str,
-    budget: str,
+    budget: int | float | str,
     platform: str,
+    budget_currency: str = DEFAULT_CURRENCY,
 ) -> dict[str, Any]:
     """Generate initial structured blueprint skeleton for 6 agents."""
+    formatted_budget = format_budget_with_currency(budget, budget_currency=budget_currency)
     return {
         "ceo": {
-            "executiveSummary": f"{title} targets {industry} disruption for {target_audience or 'core customers'}, deployed as {platform} with capital allocation of {budget or 'bootstrapped capital'}.",
+            "executiveSummary": f"{title} targets {industry} disruption for {target_audience or 'core customers'}, deployed as {platform} with capital allocation of {formatted_budget}.",
             "problemStatement": f"Current operators in {industry} suffer from manual friction and fragmented workflows when tackling {idea[:80]}...",
             "solutionOverview": f"An intelligent automated solution executing: {idea}",
             "valueProposition": [
                 f"Built specifically for {target_audience or 'modern operators'}",
                 f"Optimized for {platform} deployment with low operational overhead",
-                f"Engineered to launch within {budget or 'current budget'}",
+                f"Engineered to launch within {formatted_budget}",
             ],
             "strategicObjectives": [
                 {"quarter": "Phase 1 (MVP)", "goal": "Beta validation with 10 founding accounts", "kpi": "85% retention"},
@@ -129,7 +138,7 @@ def generate_initial_blueprint(
                 {"month": "Month 12", "users": 420, "mrr": "$24,500", "burnRate": "$8,500"},
             ],
             "runwayAndBreakeven": {
-                "estimatedRunway": f"Designed to launch within {budget or 'initial capital'}",
+                "estimatedRunway": f"Designed to launch within {formatted_budget}",
                 "breakevenHorizon": "Month 6 (projected cash flow positive)",
                 "capitalRequirement": "Capital-efficient launch",
             },
@@ -145,10 +154,16 @@ class ProjectCreate(BaseModel):
     startup_idea: str | None = Field(default=None, description="Startup idea description")
     idea: str | None = Field(default=None, description="Alternative idea field")
     industry: str = Field(default="B2B SaaS")
+    custom_industry: str | None = Field(default=None)
+    customIndustry: str | None = Field(default=None)
     target_audience: str | None = Field(default=None)
     targetAudience: str | None = Field(default=None)
     platform: str = Field(default="Web Application (SaaS)")
-    budget: str = Field(default="$10,000 - $50,000 (Pre-Seed / Angel)")
+    budget: int | float | str | None = Field(default=None)
+    budget_amount: float | None = Field(default=None)
+    budget_currency: str | None = Field(default=None)
+    budgetCurrency: str | None = Field(default=None)
+    currency: str | None = Field(default=None)
     execution_status: str | None = Field(default=None)
     status: str | None = Field(default=None)
     agent_outputs: dict[str, Any] | None = Field(default=None)
@@ -176,6 +191,39 @@ class ProjectCreate(BaseModel):
         self.startup_idea = resolved_idea
         self.idea = resolved_idea
 
+        # Resolve industry (including custom industry when 'Other' is submitted)
+        raw_industry = (self.industry or "").strip()
+        if not raw_industry:
+            raise ValueError("Industry sector is required.")
+        if raw_industry.lower() == "other":
+            custom = (self.custom_industry or self.customIndustry or "").strip()
+            if not custom or custom.lower() == "other":
+                raise ValueError("Please specify your industry when 'Other' is selected.")
+            raw_industry = custom
+        if len(raw_industry) < 2:
+            raise ValueError("Industry name must be at least 2 characters long.")
+        if len(raw_industry) > 100:
+            raise ValueError("Industry name must be 100 characters or fewer.")
+        self.industry = raw_industry
+
+        # Resolve currency and budget (without converting entered amount to USD)
+        raw_currency: Any = None
+        if self.budget_currency is not None:
+            raw_currency = self.budget_currency
+        elif self.budgetCurrency is not None:
+            raw_currency = self.budgetCurrency
+        elif self.currency is not None:
+            raw_currency = self.currency
+        resolved_currency = normalize_currency_code(raw_currency, default=DEFAULT_CURRENCY)
+        self.budget_currency = resolved_currency
+        self.budgetCurrency = resolved_currency
+        self.currency = resolved_currency
+
+        raw_budget_input = self.budget if self.budget is not None else self.budget_amount
+        normalized_budget, parsed_amount = parse_budget_value(raw_budget_input, currency=resolved_currency)
+        self.budget = normalized_budget
+        self.budget_amount = parsed_amount
+
         # Resolve target audience
         self.target_audience = (self.target_audience or self.targetAudience or "General Customers").strip()
         self.targetAudience = self.target_audience
@@ -184,17 +232,8 @@ class ProjectCreate(BaseModel):
         self.execution_status = (self.execution_status or self.status or "Ready").strip()
         self.status = self.execution_status
 
-        # Resolve agent_outputs / blueprint
-        resolved_outputs = self.agent_outputs or self.blueprint
-        if not resolved_outputs:
-            resolved_outputs = generate_initial_blueprint(
-                title=self.name,
-                idea=self.startup_idea,
-                industry=self.industry,
-                target_audience=self.target_audience,
-                budget=self.budget,
-                platform=self.platform,
-            )
+        # Resolve agent_outputs / blueprint (empty until real AI agents execute)
+        resolved_outputs = self.agent_outputs or self.blueprint or {}
         self.agent_outputs = resolved_outputs
         self.blueprint = resolved_outputs
 
@@ -214,6 +253,10 @@ class ProjectResponse(BaseModel):
     targetAudience: str
     platform: str
     budget: str
+    budget_amount: float | None = None
+    budgetAmount: float | None = None
+    budget_currency: str = DEFAULT_CURRENCY
+    budgetCurrency: str = DEFAULT_CURRENCY
     created_at: str
     createdAt: str
     execution_status: str
@@ -222,6 +265,8 @@ class ProjectResponse(BaseModel):
     blueprint: dict[str, Any]
     is_demo: bool = False
     isDemo: bool = False
+    user_id: str | None = None
+    userId: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

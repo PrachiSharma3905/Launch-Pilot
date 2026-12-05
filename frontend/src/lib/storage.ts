@@ -2,6 +2,7 @@
 
 import { Project, ProjectFormData, ProjectBlueprint } from "@/types/project";
 import { INITIAL_MOCK_PROJECTS } from "@/data/mockProjects";
+import { formatBudgetDisplay } from "@/lib/budget";
 
 const STORAGE_KEY = "launchpilot_projects_v1";
 
@@ -43,15 +44,20 @@ export function getProjectById(id: string): Project | undefined {
  * Clearly flags that full AI generation will happen via LangGraph in backend phase.
  */
 function createGeneratedBlueprint(formData: ProjectFormData): ProjectBlueprint {
+  const formattedBudget = formatBudgetDisplay(
+    formData.budget,
+    undefined,
+    formData.budget_currency
+  );
   return {
     ceo: {
-      executiveSummary: `${formData.title} aims to disrupt the ${formData.industry} landscape by delivering a targeted solution built for ${formData.targetAudience}. Designed for deployment as a ${formData.platform}, this initiative solves critical workflow bottlenecks while optimizing operational overhead under a ${formData.budget} budget.`,
+      executiveSummary: `${formData.title} aims to disrupt the ${formData.industry} landscape by delivering a targeted solution built for ${formData.targetAudience}. Designed for deployment as a ${formData.platform}, this initiative solves critical workflow bottlenecks while optimizing operational overhead under a ${formattedBudget} budget.`,
       problemStatement: `Current ${formData.industry} operators and their target end-users (${formData.targetAudience}) lack dedicated, intelligent automation, leading to wasted billable hours, fractured communication, and excessive customer churn.`,
       solutionOverview: `An end-to-end intelligent platform executing "${formData.idea}". Features modular workflows, turnkey setup, and high-visibility analytics.`,
       valueProposition: [
         `Directly addresses core pain points for ${formData.targetAudience}`,
         `Optimized for ${formData.platform} with low latency and intuitive UX`,
-        `Capital efficient: tailored to launch within ${formData.budget}`,
+        `Capital efficient: tailored to launch within ${formattedBudget}`,
         `Automated reporting and clear ROI realization within 30 days`,
       ],
       strategicObjectives: [
@@ -291,7 +297,7 @@ function createGeneratedBlueprint(formData: ProjectFormData): ProjectBlueprint {
         { month: "Month 12", users: 480, mrr: "$32,640", burnRate: "$10,000" },
       ],
       runwayAndBreakeven: {
-        estimatedRunway: "Capital-efficient launch designed within " + formData.budget,
+        estimatedRunway: "Capital-efficient launch designed within " + formattedBudget,
         breakevenHorizon: "Month 5 - 6 (Projected cash flow positive upon reaching ~75 paid accounts)",
         capitalRequirement: "Low initial deployment expenditure, re-investing early subscription revenue into product roadmap",
       },
@@ -310,6 +316,8 @@ export function createNewProject(formData: ProjectFormData): Project {
     industry: formData.industry,
     targetAudience: formData.targetAudience.trim() || "Target Market Customers",
     budget: formData.budget,
+    budgetCurrency: formData.budget_currency || "USD",
+    budget_currency: formData.budget_currency || "USD",
     platform: formData.platform,
     createdAt: new Date().toISOString().split("T")[0],
     status: "Ready",

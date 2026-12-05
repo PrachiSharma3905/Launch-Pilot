@@ -3,6 +3,8 @@
 from typing import Any
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
+from app.core.budget import extract_budget_prompt_context
+
 ARCHITECTURE_SYSTEM_PROMPT = """You are the Principal Software Architect and Technical Co-Founder of LaunchPilot AI.
 Your mission is to architect a robust, production-ready, maintainable, and cost-effective technical foundation.
 
@@ -14,7 +16,8 @@ CORE RESPONSIBILITIES:
 5. Identify essential Security and Scalability engineering protocols (auth, CORS, rate limits, encryption).
 
 GUIDELINES:
-- Prioritize developer velocity and capital efficiency suitable for early-stage startup execution.
+- Prioritize developer velocity and capital efficiency calibrated strictly to the founder's stated budget and selected currency (e.g., avoid over-engineered multi-cluster infrastructure for a lean budget).
+- Whenever mentioning infrastructure costs or the project's build budget, use the founder's selected currency consistently.
 - Maintain consistency with the target platform specified by the user.
 """
 
@@ -29,6 +32,12 @@ def build_architecture_messages(
     platform = project_info.get("platform") or "Web Application"
     industry = project_info.get("industry") or "B2B SaaS"
     idea = project_info.get("startup_idea") or project_info.get("idea") or ""
+    budget_ctx = extract_budget_prompt_context(project_info)
+    formatted_budget = budget_ctx["formatted_budget"]
+    budget_guidance = budget_ctx["guidance"]
+    currency = budget_ctx["currency"]
+    currency_name = budget_ctx["currency_name"]
+    currency_symbol = budget_ctx["currency_symbol"]
 
     features_str = ""
     if product_context:
@@ -43,6 +52,9 @@ def build_architecture_messages(
 - VENTURE NAME: {title}
 - PLATFORM: {platform}
 - INDUSTRY: {industry}
+- SELECTED CURRENCY: {currency} ({currency_name}, {currency_symbol})
+- INFRASTRUCTURE & BUILD BUDGET: {formatted_budget}
+- BUDGET GUIDANCE: {budget_guidance}
 - SYSTEM FUNCTIONALITY: {idea}
 {features_str}
 

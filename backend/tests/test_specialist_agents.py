@@ -259,3 +259,41 @@ def test_agent_runner_fails_on_invalid_model_response(sample_project):
 
     with pytest.raises(GeminiResponseValidationError):
         run_ceo_agent(sample_project, client=mock_client)
+
+
+def test_all_agent_prompts_receive_custom_numeric_budget():
+    """All 6 specialist prompt builders should embed the formatted custom USD budget."""
+    from app.prompts.ceo import build_ceo_messages
+    from app.prompts.market import build_market_messages
+    from app.prompts.product import build_product_messages
+    from app.prompts.architecture import build_architecture_messages
+    from app.prompts.marketing import build_marketing_messages
+    from app.prompts.finance import build_finance_messages
+
+    project_info = {
+        "name": "Lean MicroSaaS",
+        "startup_idea": "Automated invoice reminders for freelancers.",
+        "industry": "FinTech",
+        "target_audience": "Freelancers",
+        "platform": "Web App",
+        "budget": "5000",
+        "budget_amount": 5000.0,
+    }
+
+    for builder in [
+        build_ceo_messages,
+        build_market_messages,
+        build_product_messages,
+        build_architecture_messages,
+        build_marketing_messages,
+    ]:
+        messages = builder(project_info)
+        assert "$5,000 USD" in messages[1].content
+
+    fin_low = build_finance_messages(project_info, budget=5000)
+    assert "$5,000 USD" in fin_low[1].content
+    assert "ULTRA-LEAN CONSTRAINT" in fin_low[1].content
+
+    fin_high = build_finance_messages({**project_info, "budget": "500000", "budget_amount": 500000.0}, budget=500000)
+    assert "$500,000 USD" in fin_high[1].content
+    assert "VENTURE / GROWTH BUDGET" in fin_high[1].content

@@ -204,3 +204,163 @@ def test_service_never_returns_fabricated_success_on_failure():
             max_retries=1,
         )
     assert "Fatal LLM infrastructure crash" in str(exc_info.value)
+
+
+# ==========================================
+# 8. Primary/Fallback Model & Timeout Tests
+# ==========================================
+
+def test_fallback_succeeds_when_primary_hits_504_timeout(monkeypatch):
+    """Primary 504/timeout triggers immediate failover to configured fallback model."""
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "gemini-4-hydrogen")
+    monkeypatch.setenv("AGENT_TIMEOUT_SECONDS", "40")
+    from app.config import get_settings
+    get_settings.cache_clear()
+
+    calls = []
+    primary_client = MagicMock()
+    primary_structured = MagicMock()
+    primary_structured.invoke.side_effect = TimeoutError("504 DEADLINE_EXCEEDED")
+    primary_client.with_structured_output.return_value = primary_structured
+
+    fallback_client = MagicMock()
+    fallback_structured = MagicMock()
+    fallback_structured.invoke.return_value = SampleSchema(title="Fallback OK", score=99)
+    fallback_client.with_structured_output.return_value = fallback_structured
+
+    def fake_get_client(model=None, timeout_seconds=None, **kwargs):
+        calls.append((model, timeout_seconds))
+        return primary_client if model == "gemini-3.1-flash-lite" else fallback_client
+
+    try:
+        with patch("app.services.llm.get_gemini_client", side_effect=fake_get_client):
+            result = invoke_structured_agent(schema=SampleSchema, messages=[], max_retries=2)
+        assert result.title == "Fallback OK"
+        assert calls == [("gemini-3.1-flash-lite", 40.0), ("gemini-4-hydrogen", 40.0)]
+    finally:
+        get_settings.cache_clear()
+
+
+def test_fallback_succeeds_when_primary_hits_503_unavailable(monkeypatch):
+    """Primary 503 unavailable retries boundedly and fails over to fallback model."""
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "gemini-4-hydrogen")
+    from app.config import get_settings
+    get_settings.cache_clear()
+
+    calls = []
+    primary_client = MagicMock()
+    primary_structured = MagicMock()
+    primary_structured.invoke.side_effect = Exception("503 UNAVAILABLE: high demand")
+    primary_client.with_structured_output.return_value = primary_structured
+
+    fallback_client = MagicMock()
+    fallback_structured = MagicMock()
+    fallback_structured.invoke.return_value = SampleSchema(title="Recovered on Fallback", score=88)
+    fallback_client.with_structured_output.return_value = fallback_structured
+
+    def fake_get_client(model=None, timeout_seconds=None, **kwargs):
+        calls.append(model)
+        return primary_client if model == "gemini-3.1-flash-lite" else fallback_client
+
+    try:
+        with patch("time.sleep"), patch("app.services.llm.get_gemini_client", side_effect=fake_get_client):
+            result = invoke_structured_agent(schema=SampleSchema, messages=[], max_retries=2)
+        assert result.title == "Recovered on Fallback"
+        assert calls == ["gemini-3.1-flash-lite", "gemini-4-hydrogen"]
+        assert primary_structured.invoke.call_count == 2
+        assert fallback_structured.invoke.call_count == 1
+    finally:
+        get_settings.cache_clear()
+
+
+def test_both_primary_and_fallback_failing_raises_without_fabrication(monkeypatch):
+    """When both primary and fallback fail, exception propagates with zero fabricated output."""
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "gemini-4-hydrogen")
+    from app.config import get_settings
+    get_settings.cache_clear()
+
+    calls = []
+    primary_client = MagicMock()
+    primary_structured = MagicMock()
+    primary_structured.invoke.side_effect = TimeoutError("504 DEADLINE_EXCEEDED")
+    primary_client.with_structured_output.return_value = primary_structured
+
+    fallback_client = MagicMock()
+    fallback_structured = MagicMock()
+    fallback_structured.invoke.side_effect = Exception("503 UNAVAILABLE")
+    fallback_client.with_structured_output.return_value = fallback_structured
+
+    def fake_get_client(model=None, timeout_seconds=None, **kwargs):
+        calls.append((model, timeout_seconds))
+        return primary_client if model == "gemini-3.1-flash-lite" else fallback_client
+
+    try:
+        with patch("app.services.llm.get_gemini_client", side_effect=fake_get_client):
+            with pytest.raises(GeminiProviderError):
+                invoke_structured_agent(schema=SampleSchema, messages=[], max_retries=2)
+        assert [c[0] for c in calls] == ["gemini-3.1-flash-lite", "gemini-4-hydrogen"]
+    finally:
+        get_settings.cache_clear()
+
+
+def test_auth_error_does_not_trigger_fallback(monkeypatch):
+    """Authentication failure must fail immediately without invoking fallback models."""
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "gemini-4-hydrogen")
+    from app.config import get_settings
+    get_settings.cache_clear()
+
+    calls = []
+    primary_client = MagicMock()
+    primary_structured = MagicMock()
+    primary_structured.invoke.side_effect = Exception("API_KEY_INVALID: bad credentials")
+    primary_client.with_structured_output.return_value = primary_structured
+
+    def fake_get_client(model=None, timeout_seconds=None, **kwargs):
+        calls.append(model)
+        return primary_client
+
+    try:
+        with patch("app.services.llm.get_gemini_client", side_effect=fake_get_client):
+            with pytest.raises(GeminiAuthError):
+                invoke_structured_agent(schema=SampleSchema, messages=[], max_retries=2)
+        assert calls == ["gemini-3.1-flash-lite"]
+    finally:
+        get_settings.cache_clear()
+
+
+def test_timeout_is_capped_by_orchestration_deadline(monkeypatch):
+    """Request timeout must be capped by remaining global orchestration deadline."""
+    import time
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "gemini-4-hydrogen")
+    monkeypatch.setenv("AGENT_TIMEOUT_SECONDS", "40")
+    from app.config import get_settings
+    get_settings.cache_clear()
+
+    observed_timeouts = []
+    client = MagicMock()
+    structured = MagicMock()
+    structured.invoke.return_value = SampleSchema(title="Bounded", score=10)
+    client.with_structured_output.return_value = structured
+
+    def fake_get_client(model=None, timeout_seconds=None, **kwargs):
+        observed_timeouts.append(timeout_seconds)
+        return client
+
+    try:
+        deadline = time.monotonic() + 12.0
+        with patch("app.services.llm.get_gemini_client", side_effect=fake_get_client):
+            result = invoke_structured_agent(
+                schema=SampleSchema,
+                messages=[],
+                deadline_monotonic=deadline,
+            )
+        assert result.title == "Bounded"
+        assert len(observed_timeouts) == 1
+        assert 0 < observed_timeouts[0] <= 12.1
+    finally:
+        get_settings.cache_clear()

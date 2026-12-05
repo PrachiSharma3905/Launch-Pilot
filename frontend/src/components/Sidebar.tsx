@@ -15,7 +15,6 @@ import {
   DollarSign,
   Compass,
 } from "lucide-react";
-import { HealthBadge } from "./HealthBadge";
 
 interface SidebarProps {
   currentProjectId?: string;
@@ -124,14 +123,6 @@ export function Sidebar({ currentProjectId, activeTab, onTabChange }: SidebarPro
             </div>
           );
         })}
-      </div>
-
-      {/* Backend Status footer widget */}
-      <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
-        <p className="px-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
-          System Status
-        </p>
-        <HealthBadge />
       </div>
     </aside>
   );

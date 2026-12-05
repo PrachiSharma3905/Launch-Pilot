@@ -144,7 +144,7 @@ def make_complete_agent_outputs() -> dict:
 # 1. Successful Export Tests
 # ==========================================
 
-def test_export_pdf_success_completed_project(client: TestClient, db_session):
+def test_export_pdf_success_completed_project(client: TestClient, db_session, registered_user):
     """A completed project with valid 6-agent outputs returns 200 and a valid PDF."""
     proj = Project(
         id="proj-export-test-01",
@@ -156,11 +156,15 @@ def test_export_pdf_success_completed_project(client: TestClient, db_session):
         budget="$100k",
         execution_status="completed",
         agent_outputs=make_complete_agent_outputs(),
+        user_id=registered_user["user"]["id"],
     )
     db_session.add(proj)
     db_session.commit()
 
-    response = client.get("/projects/proj-export-test-01/export")
+    response = client.get(
+        "/projects/proj-export-test-01/export",
+        headers=registered_user["headers"],
+    )
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/pdf"
     assert "EcoFleet_Intelligence_Blueprint.pdf" in response.headers["content-disposition"]
@@ -168,7 +172,7 @@ def test_export_pdf_success_completed_project(client: TestClient, db_session):
     assert len(response.content) > 5000  # Multi-page rich PDF
 
 
-def test_export_pdf_via_api_prefix(client: TestClient, db_session):
+def test_export_pdf_via_api_prefix(client: TestClient, db_session, registered_user):
     """The /api/projects/{id}/export endpoint works identically."""
     proj = Project(
         id="proj-export-test-api",
@@ -180,11 +184,15 @@ def test_export_pdf_via_api_prefix(client: TestClient, db_session):
         budget="$50k",
         execution_status="completed",
         agent_outputs=make_complete_agent_outputs(),
+        user_id=registered_user["user"]["id"],
     )
     db_session.add(proj)
     db_session.commit()
 
-    response = client.get("/api/projects/proj-export-test-api/export")
+    response = client.get(
+        "/api/projects/proj-export-test-api/export",
+        headers=registered_user["headers"],
+    )
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/pdf"
     assert response.content.startswith(b"%PDF")
@@ -194,9 +202,12 @@ def test_export_pdf_via_api_prefix(client: TestClient, db_session):
 # 2. Unknown Project Tests (404)
 # ==========================================
 
-def test_export_pdf_unknown_project_returns_404(client: TestClient):
+def test_export_pdf_unknown_project_returns_404(client: TestClient, registered_user):
     """Requesting export for a nonexistent project returns 404 Not Found."""
-    response = client.get("/projects/proj-nonexistent-999/export")
+    response = client.get(
+        "/projects/proj-nonexistent-999/export",
+        headers=registered_user["headers"],
+    )
     assert response.status_code == 404
     data = response.json()
     assert "not found" in data["detail"].lower()
@@ -207,7 +218,9 @@ def test_export_pdf_unknown_project_returns_404(client: TestClient):
 # ==========================================
 
 @pytest.mark.parametrize("status", ["in_progress", "failed", "Ready"])
-def test_export_pdf_incomplete_status_rejected_400(client: TestClient, db_session, status: str):
+def test_export_pdf_incomplete_status_rejected_400(
+    client: TestClient, db_session, registered_user, status: str
+):
     """Projects whose execution status is not 'completed' are strictly rejected with 400."""
     proj = Project(
         id=f"proj-incomplete-{status}",
@@ -219,11 +232,15 @@ def test_export_pdf_incomplete_status_rejected_400(client: TestClient, db_sessio
         budget="$20k",
         execution_status=status,
         agent_outputs=make_complete_agent_outputs(),
+        user_id=registered_user["user"]["id"],
     )
     db_session.add(proj)
     db_session.commit()
 
-    response = client.get(f"/projects/proj-incomplete-{status}/export")
+    response = client.get(
+        f"/projects/proj-incomplete-{status}/export",
+        headers=registered_user["headers"],
+    )
     assert response.status_code == 400
     data = response.json()
     assert "has not completed successfully" in data["detail"]
@@ -234,7 +251,9 @@ def test_export_pdf_incomplete_status_rejected_400(client: TestClient, db_sessio
 # ==========================================
 
 @pytest.mark.parametrize("missing_agent", ["ceo", "market", "product", "architecture", "marketing", "finance"])
-def test_export_pdf_missing_agent_output_rejected_400(client: TestClient, db_session, missing_agent: str):
+def test_export_pdf_missing_agent_output_rejected_400(
+    client: TestClient, db_session, registered_user, missing_agent: str
+):
     """Completed projects missing any of the 6 required agent outputs are rejected with 400."""
     outputs = make_complete_agent_outputs()
     del outputs[missing_agent]
@@ -249,11 +268,15 @@ def test_export_pdf_missing_agent_output_rejected_400(client: TestClient, db_ses
         budget="$50k",
         execution_status="completed",
         agent_outputs=outputs,
+        user_id=registered_user["user"]["id"],
     )
     db_session.add(proj)
     db_session.commit()
 
-    response = client.get(f"/projects/proj-missing-{missing_agent}/export")
+    response = client.get(
+        f"/projects/proj-missing-{missing_agent}/export",
+        headers=registered_user["headers"],
+    )
     assert response.status_code == 400
     data = response.json()
     assert "missing or malformed" in data["detail"].lower()
@@ -263,7 +286,9 @@ def test_export_pdf_missing_agent_output_rejected_400(client: TestClient, db_ses
 # 5. Malformed Agent Output Tests (400)
 # ==========================================
 
-def test_export_pdf_malformed_agent_output_rejected_400(client: TestClient, db_session):
+def test_export_pdf_malformed_agent_output_rejected_400(
+    client: TestClient, db_session, registered_user
+):
     """Completed projects with invalid/corrupted schema values are rejected with 400."""
     outputs = make_complete_agent_outputs()
     # Violate literal constraint: priority must be "Must Have", "Should Have", or "Nice to Have"
@@ -279,11 +304,15 @@ def test_export_pdf_malformed_agent_output_rejected_400(client: TestClient, db_s
         budget="$50k",
         execution_status="completed",
         agent_outputs=outputs,
+        user_id=registered_user["user"]["id"],
     )
     db_session.add(proj)
     db_session.commit()
 
-    response = client.get("/projects/proj-malformed-feature/export")
+    response = client.get(
+        "/projects/proj-malformed-feature/export",
+        headers=registered_user["headers"],
+    )
     assert response.status_code == 400
     data = response.json()
     assert "missing or malformed" in data["detail"].lower()
@@ -332,12 +361,15 @@ def test_pdf_generator_rejects_empty_outputs():
 # 7. Regression Test: Status Inconsistency
 # ==========================================
 
-def test_regression_ready_status_inconsistency_and_completed_export(client: TestClient, db_session):
+def test_regression_ready_status_inconsistency_and_completed_export(
+    client: TestClient, db_session, registered_user
+):
     """Regression test: projects with status 'Ready' cannot be exported as PDF until
 
     their outputs are genuinely validated and status is updated to 'completed'.
     Incomplete or missing agent outputs must never be marked completed or exported.
     """
+    headers = registered_user["headers"]
     outputs = make_complete_agent_outputs()
 
     # 1. Project is initially in 'Ready' status with valid agent outputs
@@ -351,18 +383,22 @@ def test_regression_ready_status_inconsistency_and_completed_export(client: Test
         budget="$50,000",
         execution_status="Ready",
         agent_outputs=outputs,
+        user_id=registered_user["user"]["id"],
     )
     db_session.add(proj)
     db_session.commit()
 
     # 2. Verify backend accurately reports 'Ready'
-    get_res = client.get("/projects/proj-regression-skillbridge-like")
+    get_res = client.get("/projects/proj-regression-skillbridge-like", headers=headers)
     assert get_res.status_code == 200
     assert get_res.json()["status"] == "Ready"
     assert get_res.json()["execution_status"] == "Ready"
 
     # 3. Export attempt fails because status is 'Ready', not 'completed'
-    export_fail = client.get("/projects/proj-regression-skillbridge-like/export")
+    export_fail = client.get(
+        "/projects/proj-regression-skillbridge-like/export",
+        headers=headers,
+    )
     assert export_fail.status_code == 400
     assert "current status: 'Ready'" in export_fail.json()["detail"]
 
@@ -376,7 +412,10 @@ def test_regression_ready_status_inconsistency_and_completed_export(client: Test
     db_session.commit()
 
     # 6. Retry export: now succeeds with HTTP 200 and valid PDF
-    export_success = client.get("/projects/proj-regression-skillbridge-like/export")
+    export_success = client.get(
+        "/projects/proj-regression-skillbridge-like/export",
+        headers=headers,
+    )
     assert export_success.status_code == 200
     assert export_success.headers["content-type"] == "application/pdf"
     assert export_success.content.startswith(b"%PDF-1.4")
@@ -398,11 +437,82 @@ def test_regression_ready_status_inconsistency_and_completed_export(client: Test
         budget="$10,000",
         execution_status="failed",
         agent_outputs=incomplete_outputs,
+        user_id=registered_user["user"]["id"],
     )
     db_session.add(incomplete_proj)
     db_session.commit()
 
-    incomplete_export = client.get("/projects/proj-regression-incomplete/export")
+    incomplete_export = client.get(
+        "/projects/proj-regression-incomplete/export",
+        headers=headers,
+    )
     assert incomplete_export.status_code == 400
     assert "has not completed successfully" in incomplete_export.json()["detail"]
+
+
+def test_export_pdf_succeeds_when_orchestration_metadata_present(
+    client: TestClient, db_session, registered_user
+):
+    """Regression test: stored _orchestration metadata must not break PDF export validation."""
+    outputs = make_complete_agent_outputs()
+    outputs["_orchestration"] = {
+        "status": "completed",
+        "current_agent": None,
+        "progress": 100,
+        "completed_agents": ["ceo", "market", "product", "architecture", "marketing", "finance"],
+        "error": None,
+        "failed_agent": None,
+        "started_at": "2026-12-04T21:30:00+00:00",
+        "completed_at": "2026-12-04T21:30:45+00:00",
+    }
+
+    proj = Project(
+        id="proj-export-with-orch-meta",
+        name="Orchestrated Venture PDF",
+        startup_idea="Testing PDF export when _orchestration metadata is persisted.",
+        industry="EdTech",
+        target_audience="Students",
+        platform="Web Application (SaaS)",
+        budget="10000",
+        execution_status="completed",
+        agent_outputs=outputs,
+        user_id=registered_user["user"]["id"],
+    )
+    db_session.add(proj)
+    db_session.commit()
+
+    response = client.get(
+        "/projects/proj-export-with-orch-meta/export",
+        headers=registered_user["headers"],
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/pdf"
+    assert 'attachment; filename="Orchestrated_Venture_PDF_Blueprint.pdf"' == response.headers["content-disposition"]
+    assert response.content.startswith(b"%PDF-1.4")
+    assert b"%%EOF" in response.content
+    assert len(response.content) > 5000
+
+    # Ensure persisted _orchestration metadata in DB was preserved untouched
+    db_session.expire_all()
+    saved = db_session.query(Project).filter(Project.id == "proj-export-with-orch-meta").first()
+    assert "_orchestration" in saved.agent_outputs
+    assert saved.agent_outputs["_orchestration"]["status"] == "completed"
+
+
+def test_pdf_generator_still_rejects_non_internal_extra_keys():
+    """Excluding _orchestration must not weaken strict extra='forbid' validation on unknown keys."""
+    from pydantic import ValidationError
+
+    outputs = make_complete_agent_outputs()
+    outputs["_orchestration"] = {"status": "completed"}
+    outputs["unexpected_extra"] = {"bogus": True}
+
+    with pytest.raises(ValidationError) as exc_info:
+        generate_project_pdf({
+            "id": "proj-bad-extra",
+            "name": "Extra Key Venture",
+            "startup_idea": "Should reject unknown non-internal keys.",
+            "agent_outputs": outputs,
+        })
+    assert "unexpected_extra" in str(exc_info.value)
 

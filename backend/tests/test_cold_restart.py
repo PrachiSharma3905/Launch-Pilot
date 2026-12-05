@@ -59,10 +59,13 @@ def test_sqlite_persistence_across_cold_process_restart():
     db_url = f"sqlite:///{temp_db_path.replace(os.sep, '/')}"
     port = get_free_port()
     health_url = f"http://127.0.0.1:{port}/health"
+    register_url = f"http://127.0.0.1:{port}/auth/register"
+    login_url = f"http://127.0.0.1:{port}/auth/login"
     projects_url = f"http://127.0.0.1:{port}/projects"
 
     env = os.environ.copy()
     env["DATABASE_URL"] = db_url
+    env["SECRET_KEY"] = "cold-restart-test-secret-key-at-least-32-chars"
 
     proc1 = None
     proc2 = None
@@ -85,7 +88,22 @@ def test_sqlite_persistence_across_cold_process_restart():
         pid1 = proc1.pid
         print(f"[COLD-RESTART TEST] Step 2: Spawned Process 1 with PID {pid1} listening on port {port}")
 
-        # Step B: Create a test project using the actual HTTP API
+        # Step B: Register an authenticated user and verify unauthenticated access is blocked
+        unauth_res = httpx.get(projects_url, timeout=5.0)
+        assert unauth_res.status_code == 401, f"Expected 401 for unauthenticated GET /projects, got {unauth_res.status_code}"
+
+        test_email = "coldrestart@example.com"
+        test_password = "ColdRestartPass123"
+        reg_res = httpx.post(
+            register_url,
+            json={"name": "Cold Restart User", "email": test_email, "password": test_password},
+            timeout=5.0,
+        )
+        assert reg_res.status_code == 201, f"User registration failed: {reg_res.text}"
+        reg_data = reg_res.json()
+        auth_headers = {"Authorization": f"Bearer {reg_data['access_token']}"}
+
+        # Step C: Create a test project using the authenticated HTTP API
         create_payload = {
             "name": "Process Restart Durability Venture",
             "startup_idea": "Autonomous failover orchestrator for multi-agent persistence engines.",
@@ -107,14 +125,14 @@ def test_sqlite_persistence_across_cold_process_restart():
             },
         }
 
-        create_res = httpx.post(projects_url, json=create_payload, timeout=5.0)
+        create_res = httpx.post(projects_url, json=create_payload, headers=auth_headers, timeout=5.0)
         assert create_res.status_code == 201, f"Project creation failed: {create_res.text}"
         created_data = create_res.json()
         project_id = created_data["id"]
         assert project_id.startswith("proj-")
         print(f"[COLD-RESTART TEST] Step 3: Project created via HTTP POST /projects -> ID: {project_id} (HTTP 201)")
 
-        # Step C: Record its ID and verify directly in SQLite file on disk
+        # Step D: Record its ID and verify directly in SQLite file on disk
         conn = sqlite3.connect(temp_db_path)
         cursor = conn.cursor()
         cursor.execute("SELECT id, name, industry, agent_outputs FROM projects WHERE id = ?", (project_id,))
@@ -154,9 +172,17 @@ def test_sqlite_persistence_across_cold_process_restart():
         assert pid2 != pid1, f"Expected new PID, got same PID {pid2}"
         print(f"[COLD-RESTART TEST] Step 7: Restarted backend Process 2 with NEW PID {pid2} on port {port}")
 
-        # Step F: Retrieve the project using its original ID via HTTP API
+        # Step F: Re-authenticate on restarted process and retrieve the project using its original ID
+        login_res = httpx.post(
+            login_url,
+            json={"email": test_email, "password": test_password},
+            timeout=5.0,
+        )
+        assert login_res.status_code == 200, f"Login failed after restart: {login_res.text}"
+        restarted_headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
         detail_url = f"{projects_url}/{project_id}"
-        get_res = httpx.get(detail_url, timeout=5.0)
+        get_res = httpx.get(detail_url, headers=restarted_headers, timeout=5.0)
         assert get_res.status_code == 200, f"Failed to retrieve project after restart: {get_res.text}"
         recovered_data = get_res.json()
         print(f"[COLD-RESTART TEST] Step 8: Retrieved project {project_id} from Process 2 via HTTP GET (HTTP 200)")
@@ -181,7 +207,7 @@ def test_sqlite_persistence_across_cold_process_restart():
         print(f"[COLD-RESTART TEST] Step 9: Confirmed all project attributes & 6-agent outputs intact")
 
         # Step H: Verify project also appears in GET /projects list on restarted process
-        list_res = httpx.get(projects_url, timeout=5.0)
+        list_res = httpx.get(projects_url, headers=restarted_headers, timeout=5.0)
         assert list_res.status_code == 200
         all_projects = list_res.json()
         matching = [p for p in all_projects if p["id"] == project_id]

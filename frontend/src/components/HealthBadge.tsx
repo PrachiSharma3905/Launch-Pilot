@@ -28,10 +28,35 @@ export function HealthBadge({ compact = false }: { compact?: boolean }) {
   };
 
   useEffect(() => {
-    fetchHealth();
+    let active = true;
+    const runCheck = async () => {
+      try {
+        const res = await checkBackendHealth();
+        if (active) setHealth(res);
+      } catch {
+        if (active) {
+          setHealth({
+            status: "error",
+            ok: false,
+            url: `${API_BASE_URL}/health`,
+            timestamp: new Date().toISOString(),
+            error: "Request failed",
+          });
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    void runCheck();
     // Poll every 30 seconds
-    const interval = setInterval(fetchHealth, 30000);
-    return () => clearInterval(interval);
+    const interval = setInterval(() => {
+      void runCheck();
+    }, 30000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
   }, []);
 
   const isOk = health?.ok === true;
