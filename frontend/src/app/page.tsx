@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { HealthBadge } from "@/components/HealthBadge";
 import { INITIAL_MOCK_PROJECTS } from "@/data/mockProjects";
+import { formatBudgetDisplay } from "@/lib/budget";
 
 const SAMPLE_PROMPTS = [
   "AI Copilot for commercial electric delivery van fleets to reduce peak charging tariffs",
@@ -192,29 +193,6 @@ export default function HomePage() {
           </div>
         </div>
       </section>
-
-      {/* Live System Integration Section */}
-      <section className="py-8 bg-slate-100/60 dark:bg-slate-900/40 border-b border-slate-200/80 dark:border-slate-800/80">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-100 dark:bg-indigo-950 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
-              <Cpu className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Connected to FastAPI Microservice Architecture
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Frontend communicates securely with Python backend via configurable environment variables.
-              </p>
-            </div>
-          </div>
-          <div className="flex-shrink-0">
-            <HealthBadge />
-          </div>
-        </div>
-      </section>
-
       {/* The 6 Autonomous Specialists Grid */}
       <section className="py-16 md:py-24 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="text-center max-w-2xl mx-auto mb-14">
@@ -316,7 +294,11 @@ export default function HomePage() {
 
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
                   <span className="text-[11px] text-slate-500 font-medium">
-                    {project.budget}
+                    {formatBudgetDisplay(
+                      project.budget,
+                      project.budgetAmount ?? project.budget_amount,
+                      project.budgetCurrency ?? project.budget_currency
+                    )}
                   </span>
                   <Link
                     href={`/projects/${project.id}`}
@@ -356,7 +338,7 @@ export default function HomePage() {
       {/* Footer */}
       <footer className="mt-auto py-8 border-t border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-950 text-slate-500 text-xs text-center">
         <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <p>© 2026 LaunchPilot AI — Semester 7 CSE Project. Built with Next.js, FastAPI & LangGraph.</p>
+          <p>© LaunchPilot AI</p>
           <div className="flex items-center gap-4">
             <Link href="/dashboard" className="hover:text-slate-900 dark:hover:text-slate-200">
               Dashboard

@@ -1,6 +1,7 @@
 """LangGraph sequential multi-agent orchestration graph."""
 
 import logging
+import time
 from typing import Any, Literal
 from langgraph.graph import StateGraph, START, END
 
@@ -25,6 +26,27 @@ from app.schemas.agent_blueprints import (
 logger = logging.getLogger(__name__)
 
 
+def _check_global_timeout(state: OrchestrationState, agent_key: str) -> dict[str, Any] | None:
+    """Return a failure update if the global orchestrator deadline has expired."""
+    deadline = state.get("deadline_monotonic")
+    if deadline is not None and time.monotonic() >= deadline:
+        timeout_sec = state.get("orchestrator_timeout_seconds") or 600
+        logger.error(
+            "Global orchestration timeout (%ss) exceeded before %s agent for project %s",
+            timeout_sec,
+            agent_key,
+            state.get("project_id"),
+        )
+        return {
+            "error": f"Workflow exceeded global orchestration timeout ({timeout_sec}s).",
+            "failed_agent": agent_key,
+            "execution_status": "failed",
+            "current_agent": agent_key,
+            "completed_at": utc_now_iso(),
+        }
+    return None
+
+
 # ==========================================
 # 1. Node Implementations
 # ==========================================
@@ -44,6 +66,10 @@ def ceo_node(state: OrchestrationState) -> dict[str, Any]:
             "current_agent": "market",
             "execution_status": "in_progress",
         }
+
+    timeout_failure = _check_global_timeout(state, "ceo")
+    if timeout_failure is not None:
+        return timeout_failure
 
     project_info = state.get("project_info", {})
     client = state.get("client")
@@ -87,6 +113,10 @@ def market_node(state: OrchestrationState) -> dict[str, Any]:
             "current_agent": "product",
             "execution_status": "in_progress",
         }
+
+    timeout_failure = _check_global_timeout(state, "market")
+    if timeout_failure is not None:
+        return timeout_failure
 
     project_info = state.get("project_info", {})
     client = state.get("client")
@@ -134,6 +164,10 @@ def product_node(state: OrchestrationState) -> dict[str, Any]:
             "current_agent": "architecture",
             "execution_status": "in_progress",
         }
+
+    timeout_failure = _check_global_timeout(state, "product")
+    if timeout_failure is not None:
+        return timeout_failure
 
     project_info = state.get("project_info", {})
     client = state.get("client")
@@ -184,6 +218,10 @@ def architecture_node(state: OrchestrationState) -> dict[str, Any]:
             "execution_status": "in_progress",
         }
 
+    timeout_failure = _check_global_timeout(state, "architecture")
+    if timeout_failure is not None:
+        return timeout_failure
+
     project_info = state.get("project_info", {})
     client = state.get("client")
     ceo_context = state.get("ceo")
@@ -232,6 +270,10 @@ def marketing_node(state: OrchestrationState) -> dict[str, Any]:
             "current_agent": "finance",
             "execution_status": "in_progress",
         }
+
+    timeout_failure = _check_global_timeout(state, "marketing")
+    if timeout_failure is not None:
+        return timeout_failure
 
     project_info = state.get("project_info", {})
     client = state.get("client")
@@ -284,12 +326,21 @@ def finance_node(state: OrchestrationState) -> dict[str, Any]:
             "execution_status": "completed",
         }
 
+    timeout_failure = _check_global_timeout(state, "finance")
+    if timeout_failure is not None:
+        return timeout_failure
+
     project_info = state.get("project_info", {})
     client = state.get("client")
     ceo_context = state.get("ceo")
     market_context = state.get("market")
     architecture_context = state.get("architecture")
-    budget = project_info.get("budget")
+    budget = project_info.get("budget_amount") or project_info.get("budget")
+    budget_currency = (
+        project_info.get("budget_currency")
+        or project_info.get("budgetCurrency")
+        or "USD"
+    )
 
     try:
         fin_output: FinanceBlueprint = run_finance_agent(
@@ -299,6 +350,7 @@ def finance_node(state: OrchestrationState) -> dict[str, Any]:
             market_context=market_context,
             architecture_context=architecture_context,
             client=client,
+            budget_currency=budget_currency,
         )
         validated = FinanceBlueprint.model_validate(fin_output)
         completed_set = sorted(list(set(completed + ["finance"])))

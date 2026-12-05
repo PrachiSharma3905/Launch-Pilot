@@ -6,12 +6,15 @@ from the consolidated 6-agent venture blueprint using ReportLab.
 
 from datetime import datetime, timezone
 import io
+import os
 from typing import Any
 
 from pydantic import ValidationError
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 from reportlab.platypus import (
     HRFlowable,
@@ -23,7 +26,58 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from app.core.budget import format_budget_display
 from app.schemas.agent_blueprints import ConsolidatedProjectBlueprint
+
+
+def _resolve_pdf_fonts() -> tuple[str, str]:
+    """Register Unicode TTF fonts when available so multi-currency glyphs (₹, ₩, €, £, ¥) render cleanly."""
+    font_candidates = [
+        (
+            r"C:\Windows\Fonts\arial.ttf",
+            r"C:\Windows\Fonts\arialbd.ttf",
+            r"C:\Windows\Fonts\ariali.ttf",
+            r"C:\Windows\Fonts\arialbi.ttf",
+        ),
+        (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf",
+        ),
+    ]
+    for regular_path, bold_path, italic_path, bold_italic_path in font_candidates:
+        if os.path.exists(regular_path) and os.path.exists(bold_path):
+            try:
+                registered = set(pdfmetrics.getRegisteredFontNames())
+                if "LaunchPilotSans" not in registered:
+                    pdfmetrics.registerFont(TTFont("LaunchPilotSans", regular_path))
+                if "LaunchPilotSans-Bold" not in registered:
+                    pdfmetrics.registerFont(TTFont("LaunchPilotSans-Bold", bold_path))
+                italic_name = "LaunchPilotSans"
+                bold_italic_name = "LaunchPilotSans-Bold"
+                if os.path.exists(italic_path):
+                    if "LaunchPilotSans-Italic" not in registered:
+                        pdfmetrics.registerFont(TTFont("LaunchPilotSans-Italic", italic_path))
+                    italic_name = "LaunchPilotSans-Italic"
+                if os.path.exists(bold_italic_path):
+                    if "LaunchPilotSans-BoldItalic" not in registered:
+                        pdfmetrics.registerFont(TTFont("LaunchPilotSans-BoldItalic", bold_italic_path))
+                    bold_italic_name = "LaunchPilotSans-BoldItalic"
+                pdfmetrics.registerFontFamily(
+                    "LaunchPilotSans",
+                    normal="LaunchPilotSans",
+                    bold="LaunchPilotSans-Bold",
+                    italic=italic_name,
+                    boldItalic=bold_italic_name,
+                )
+                return "LaunchPilotSans", "LaunchPilotSans-Bold"
+            except Exception:
+                break
+    return "Helvetica", "Helvetica-Bold"
+
+
+_PDF_FONT_REGULAR, _PDF_FONT_BOLD = _resolve_pdf_fonts()
 
 
 class NumberedCanvas(canvas.Canvas):
@@ -47,7 +101,7 @@ class NumberedCanvas(canvas.Canvas):
 
     def draw_page_decorations(self, page_count: int) -> None:
         self.saveState()
-        self.setFont("Helvetica", 8)
+        self.setFont(_PDF_FONT_REGULAR, 8)
         self.setFillColor(colors.HexColor("#64748B"))
 
         # Running header (pages 2+)
@@ -81,7 +135,7 @@ def _build_styles() -> dict[str, ParagraphStyle]:
         "DocTitle": ParagraphStyle(
             "DocTitle",
             parent=base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=_PDF_FONT_BOLD,
             fontSize=22,
             leading=26,
             textColor=c_primary,
@@ -90,7 +144,7 @@ def _build_styles() -> dict[str, ParagraphStyle]:
         "DocSubtitle": ParagraphStyle(
             "DocSubtitle",
             parent=base["Normal"],
-            fontName="Helvetica",
+            fontName=_PDF_FONT_REGULAR,
             fontSize=10,
             leading=14,
             textColor=c_muted,
@@ -99,7 +153,7 @@ def _build_styles() -> dict[str, ParagraphStyle]:
         "SectionHeading": ParagraphStyle(
             "SectionHeading",
             parent=base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=_PDF_FONT_BOLD,
             fontSize=13,
             leading=17,
             textColor=colors.white,
@@ -110,7 +164,7 @@ def _build_styles() -> dict[str, ParagraphStyle]:
         "SubsectionHeading": ParagraphStyle(
             "SubsectionHeading",
             parent=base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=_PDF_FONT_BOLD,
             fontSize=10,
             leading=13,
             textColor=c_indigo,
@@ -121,7 +175,7 @@ def _build_styles() -> dict[str, ParagraphStyle]:
         "Body": ParagraphStyle(
             "Body",
             parent=base["Normal"],
-            fontName="Helvetica",
+            fontName=_PDF_FONT_REGULAR,
             fontSize=8.5,
             leading=11.5,
             textColor=c_text,
@@ -130,7 +184,7 @@ def _build_styles() -> dict[str, ParagraphStyle]:
         "BodyBold": ParagraphStyle(
             "BodyBold",
             parent=base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=_PDF_FONT_BOLD,
             fontSize=8.5,
             leading=11.5,
             textColor=c_text,
@@ -138,7 +192,7 @@ def _build_styles() -> dict[str, ParagraphStyle]:
         "BulletText": ParagraphStyle(
             "BulletText",
             parent=base["Normal"],
-            fontName="Helvetica",
+            fontName=_PDF_FONT_REGULAR,
             fontSize=8.5,
             leading=11.5,
             textColor=c_text,
@@ -148,7 +202,7 @@ def _build_styles() -> dict[str, ParagraphStyle]:
         "TableHeader": ParagraphStyle(
             "TableHeader",
             parent=base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=_PDF_FONT_BOLD,
             fontSize=8,
             leading=10,
             textColor=colors.white,
@@ -156,7 +210,7 @@ def _build_styles() -> dict[str, ParagraphStyle]:
         "TableCell": ParagraphStyle(
             "TableCell",
             parent=base["Normal"],
-            fontName="Helvetica",
+            fontName=_PDF_FONT_REGULAR,
             fontSize=8,
             leading=10.5,
             textColor=c_text,
@@ -164,7 +218,7 @@ def _build_styles() -> dict[str, ParagraphStyle]:
         "TableCellBold": ParagraphStyle(
             "TableCellBold",
             parent=base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=_PDF_FONT_BOLD,
             fontSize=8,
             leading=10.5,
             textColor=c_text,
@@ -172,7 +226,7 @@ def _build_styles() -> dict[str, ParagraphStyle]:
         "MetricLabel": ParagraphStyle(
             "MetricLabel",
             parent=base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=_PDF_FONT_BOLD,
             fontSize=8,
             leading=10,
             textColor=c_muted,
@@ -180,7 +234,7 @@ def _build_styles() -> dict[str, ParagraphStyle]:
         "MetricValue": ParagraphStyle(
             "MetricValue",
             parent=base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=_PDF_FONT_BOLD,
             fontSize=13,
             leading=16,
             textColor=c_indigo,
@@ -215,6 +269,17 @@ def _section_header(title: str, styles: dict[str, ParagraphStyle]) -> list[Any]:
     return [Spacer(1, 10), header_table, Spacer(1, 6)]
 
 
+def extract_blueprint_payload(raw_outputs: dict[str, Any] | None) -> dict[str, Any]:
+    """Return a copy of stored agent outputs without internal metadata keys (e.g. '_orchestration')."""
+    if not isinstance(raw_outputs, dict):
+        return {}
+    return {
+        key: value
+        for key, value in raw_outputs.items()
+        if not str(key).startswith("_")
+    }
+
+
 def generate_project_pdf(project_data: dict[str, Any]) -> bytes:
     """Generate a comprehensive multi-page PDF from a validated project dictionary.
 
@@ -229,15 +294,28 @@ def generate_project_pdf(project_data: dict[str, Any]) -> bytes:
     - ValidationError: If agent outputs fail ConsolidatedProjectBlueprint validation.
     """
     raw_outputs = project_data.get("agent_outputs") or project_data.get("blueprint") or {}
+    clean_outputs = extract_blueprint_payload(raw_outputs)
     # Strict validation: will raise ValidationError if any agent or field is missing/malformed
-    blueprint = ConsolidatedProjectBlueprint.model_validate(raw_outputs)
+    blueprint = ConsolidatedProjectBlueprint.model_validate(clean_outputs)
 
     name = project_data.get("name") or project_data.get("title") or "Venture Blueprint"
     idea = project_data.get("startup_idea") or project_data.get("idea") or ""
     industry = project_data.get("industry") or "B2B SaaS"
     audience = project_data.get("target_audience") or project_data.get("targetAudience") or "Target Customers"
     platform = project_data.get("platform") or "Web Application"
-    budget = project_data.get("budget") or "Bootstrapped"
+    raw_budget = project_data.get("budget")
+    budget_amount = project_data.get("budget_amount")
+    if budget_amount is None:
+        budget_amount = project_data.get("budgetAmount")
+    budget_currency = (
+        project_data.get("budget_currency")
+        or project_data.get("budgetCurrency")
+        or "USD"
+    )
+    if raw_budget or budget_amount is not None:
+        budget = format_budget_display(raw_budget, budget_amount, budget_currency)
+    else:
+        budget = "Bootstrapped"
     created_at = project_data.get("created_at") or project_data.get("createdAt") or datetime.now(timezone.utc).strftime("%Y-%m-%d")
     project_id = project_data.get("id") or "N/A"
 

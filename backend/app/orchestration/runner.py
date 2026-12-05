@@ -2,12 +2,15 @@
 
 import logging
 import threading
+import time
 from typing import Any
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models.project import Project
 from app.orchestration.graph import build_orchestration_graph
 from app.orchestration.state import OrchestrationState, sanitize_error, utc_now_iso
+from app.services.llm import reset_orchestration_deadline, set_orchestration_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +55,9 @@ def execute_orchestration_sync(
             raise ValueError(f"Project with ID '{project_id}' not found.")
 
         # Prepare initial workflow state
+        settings = get_settings()
+        global_timeout_sec = int(settings.orchestrator_timeout_seconds)
+        deadline_monotonic = time.monotonic() + float(global_timeout_sec)
         started_at = utc_now_iso()
         project_dict = project.to_dict()
 
@@ -67,16 +73,25 @@ def execute_orchestration_sync(
             "started_at": started_at,
             "completed_at": None,
             "client": client,
+            "deadline_monotonic": deadline_monotonic,
+            "orchestrator_timeout_seconds": global_timeout_sec,
         }
 
-        # Check existing outputs if this is a retry of a failed or partial workflow
+        # Only reuse existing agent outputs when resuming a failed or partial run.
+        # Projects in "Ready" status without _orchestration metadata (e.g. legacy placeholder
+        # payloads) must run all 6 specialist agents cleanly from scratch.
         current_outputs = dict(project.agent_outputs or {})
-        existing_completed = []
-        for agent_key in ["ceo", "market", "product", "architecture", "marketing", "finance"]:
-            val = current_outputs.get(agent_key)
-            if isinstance(val, dict) and len(val) >= 2:
-                initial_state[agent_key] = val
-                existing_completed.append(agent_key)
+        is_resumable_run = ("_orchestration" in current_outputs) or (project.execution_status == "failed")
+        existing_completed: list[str] = []
+        if is_resumable_run:
+            for agent_key in ["ceo", "market", "product", "architecture", "marketing", "finance"]:
+                val = current_outputs.get(agent_key)
+                if isinstance(val, dict) and len(val) >= 2:
+                    initial_state[agent_key] = val
+                    existing_completed.append(agent_key)
+        else:
+            for agent_key in ["ceo", "market", "product", "architecture", "marketing", "finance"]:
+                current_outputs.pop(agent_key, None)
 
         first_pending = "ceo"
         for agent_key in ["ceo", "market", "product", "architecture", "marketing", "finance"]:
@@ -107,11 +122,34 @@ def execute_orchestration_sync(
     finally:
         db.close()
 
-    # Compile and invoke LangGraph state graph
-    final_state: OrchestrationState
+    # Stream LangGraph state graph updates and persist each node incrementally
+    final_state: OrchestrationState = dict(initial_state)  # type: ignore[assignment]
+    deadline_token = set_orchestration_deadline(deadline_monotonic)
     try:
         compiled_graph = build_orchestration_graph()
-        final_state = compiled_graph.invoke(initial_state)
+        for event in compiled_graph.stream(initial_state, stream_mode="updates"):
+            if not isinstance(event, dict):
+                continue
+            for _node_name, node_update in event.items():
+                if not isinstance(node_update, dict) or not node_update:
+                    continue
+                final_state.update(node_update)
+                _persist_orchestration_state(project_id, db_factory, final_state)
+
+            if (
+                not final_state.get("error")
+                and final_state.get("execution_status") not in ("completed", "failed")
+                and time.monotonic() >= deadline_monotonic
+            ):
+                active_agent = final_state.get("current_agent") or "system"
+                final_state["execution_status"] = "failed"
+                final_state["failed_agent"] = active_agent
+                final_state["error"] = (
+                    f"Workflow exceeded the global orchestration timeout ({global_timeout_sec}s). "
+                    "Completed agent outputs were preserved."
+                )
+                final_state["completed_at"] = utc_now_iso()
+                break
     except Exception as exc:
         safe_err = sanitize_error(exc)
         logger.error("Unhandled graph crash for project %s: %s", project_id, exc)
@@ -127,42 +165,55 @@ def execute_orchestration_sync(
             "started_at": started_at,
             "completed_at": utc_now_iso(),
         }
+    finally:
+        reset_orchestration_deadline(deadline_token)
 
     # Persist final outputs and execution status into database
+    try:
+        _persist_orchestration_state(project_id, db_factory, final_state)
+        logger.info(
+            "Completed orchestration for project %s with status '%s'",
+            project_id,
+            final_state.get("execution_status", "failed"),
+        )
+    finally:
+        release_project_run(project_id)
+
+    return final_state
+
+
+def _persist_orchestration_state(
+    project_id: str,
+    db_factory: Any,
+    state: OrchestrationState,
+) -> None:
+    """Persist intermediate or final orchestration outputs and status to SQLite."""
     db_save: Session = db_factory()
     try:
         proj_to_update = db_save.query(Project).filter(Project.id == project_id).first()
         if proj_to_update:
-            proj_to_update.execution_status = final_state.get("execution_status", "failed")
+            proj_to_update.execution_status = state.get("execution_status", "failed")
 
             merged_outputs = dict(proj_to_update.agent_outputs or {})
             for agent_key in ["ceo", "market", "product", "architecture", "marketing", "finance"]:
-                if final_state.get(agent_key):
-                    merged_outputs[agent_key] = final_state[agent_key]
+                if state.get(agent_key):
+                    merged_outputs[agent_key] = state[agent_key]
 
             merged_outputs["_orchestration"] = {
-                "status": final_state.get("execution_status", "failed"),
-                "current_agent": final_state.get("current_agent"),
-                "progress": final_state.get("progress", 0),
-                "completed_agents": final_state.get("completed_agents", []),
-                "error": final_state.get("error"),
-                "failed_agent": final_state.get("failed_agent"),
-                "started_at": final_state.get("started_at"),
-                "completed_at": final_state.get("completed_at"),
+                "status": state.get("execution_status", "failed"),
+                "current_agent": state.get("current_agent"),
+                "progress": state.get("progress", 0),
+                "completed_agents": state.get("completed_agents", []),
+                "error": state.get("error"),
+                "failed_agent": state.get("failed_agent"),
+                "started_at": state.get("started_at"),
+                "completed_at": state.get("completed_at"),
             }
 
             proj_to_update.agent_outputs = merged_outputs
             db_save.commit()
-            logger.info(
-                "Completed orchestration for project %s with status '%s'",
-                project_id,
-                proj_to_update.execution_status,
-            )
     finally:
         db_save.close()
-        release_project_run(project_id)
-
-    return final_state
 
 
 def get_project_status_details(project: Project) -> dict[str, Any]:

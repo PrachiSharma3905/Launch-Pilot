@@ -291,7 +291,7 @@ def test_missing_api_key_halts_cleanly_without_fabrication(db_session, monkeypat
 # 2. API Endpoints Tests
 # ==========================================
 
-def test_api_run_endpoint_triggers_workflow_successfully(client, db_session):
+def test_api_run_endpoint_triggers_workflow_successfully(client, db_session, registered_user):
     """POST /projects/{id}/run starts background execution and returns HTTP 202."""
     project = Project(
         id="proj-api-run-001",
@@ -303,12 +303,16 @@ def test_api_run_endpoint_triggers_workflow_successfully(client, db_session):
         budget="$15k",
         execution_status="Ready",
         agent_outputs={},
+        user_id=registered_user["user"]["id"],
     )
     db_session.add(project)
     db_session.commit()
 
     with patch("app.api.projects.execute_orchestration_sync") as mock_exec:
-        res = client.post("/projects/proj-api-run-001/run")
+        res = client.post(
+            "/projects/proj-api-run-001/run",
+            headers=registered_user["headers"],
+        )
         assert res.status_code == 202
         data = res.json()
         assert data["id"] == "proj-api-run-001"
@@ -318,7 +322,7 @@ def test_api_run_endpoint_triggers_workflow_successfully(client, db_session):
     release_project_run("proj-api-run-001")
 
 
-def test_api_run_duplicate_prevention_returns_409_conflict(client, db_session):
+def test_api_run_duplicate_prevention_returns_409_conflict(client, db_session, registered_user):
     """POST /projects/{id}/run prevents duplicate concurrent executions with HTTP 409."""
     project = Project(
         id="proj-api-dupe",
@@ -330,6 +334,7 @@ def test_api_run_duplicate_prevention_returns_409_conflict(client, db_session):
         budget="$50k",
         execution_status="Ready",
         agent_outputs={},
+        user_id=registered_user["user"]["id"],
     )
     db_session.add(project)
     db_session.commit()
@@ -338,21 +343,27 @@ def test_api_run_duplicate_prevention_returns_409_conflict(client, db_session):
     acquire_project_run("proj-api-dupe")
 
     try:
-        res = client.post("/projects/proj-api-dupe/run")
+        res = client.post(
+            "/projects/proj-api-dupe/run",
+            headers=registered_user["headers"],
+        )
         assert res.status_code == 409
         assert "already executing" in res.json()["detail"]
     finally:
         release_project_run("proj-api-dupe")
 
 
-def test_api_run_nonexistent_project_returns_404(client):
+def test_api_run_nonexistent_project_returns_404(client, registered_user):
     """POST /projects/{id}/run returns HTTP 404 for unknown project."""
-    res = client.post("/projects/proj-unknown-999/run")
+    res = client.post(
+        "/projects/proj-unknown-999/run",
+        headers=registered_user["headers"],
+    )
     assert res.status_code == 404
     assert "was not found" in res.json()["detail"]
 
 
-def test_api_get_status_endpoint_returns_progress_and_details(client, db_session):
+def test_api_get_status_endpoint_returns_progress_and_details(client, db_session, registered_user):
     """GET /projects/{id}/status returns execution status, progress, and metadata."""
     project = Project(
         id="proj-status-check",
@@ -375,11 +386,15 @@ def test_api_get_status_endpoint_returns_progress_and_details(client, db_session
                 "completed_at": None,
             }
         },
+        user_id=registered_user["user"]["id"],
     )
     db_session.add(project)
     db_session.commit()
 
-    res = client.get("/projects/proj-status-check/status")
+    res = client.get(
+        "/projects/proj-status-check/status",
+        headers=registered_user["headers"],
+    )
     assert res.status_code == 200
     data = res.json()
     assert data["id"] == "proj-status-check"
@@ -390,9 +405,12 @@ def test_api_get_status_endpoint_returns_progress_and_details(client, db_session
     assert data["error"] is None
 
 
-def test_api_get_status_nonexistent_returns_404(client):
+def test_api_get_status_nonexistent_returns_404(client, registered_user):
     """GET /projects/{id}/status returns HTTP 404 for unknown project."""
-    res = client.get("/projects/proj-unknown-status/status")
+    res = client.get(
+        "/projects/proj-unknown-status/status",
+        headers=registered_user["headers"],
+    )
     assert res.status_code == 404
     assert "was not found" in res.json()["detail"]
 
@@ -486,4 +504,185 @@ def test_status_transitions_and_progress_tracking(db_session):
     assert meta["status"] == "completed"
     assert meta["progress"] == 100
     assert len(meta["completed_agents"]) == 6
+
+
+def test_ready_project_with_legacy_placeholder_outputs_runs_all_agents(db_session):
+    """A Ready project without _orchestration metadata must execute all 6 agents, not skip them."""
+    from app.schemas.project import generate_initial_blueprint
+
+    placeholder = generate_initial_blueprint(
+        title="Placeholder Venture",
+        idea="Test placeholder override.",
+        industry="B2B SaaS",
+        target_audience="Founders",
+        budget="$10k",
+        platform="Web",
+    )
+    project = Project(
+        id="proj-placeholder-override",
+        name="Placeholder Venture",
+        startup_idea="Test placeholder override.",
+        industry="B2B SaaS",
+        target_audience="Founders",
+        platform="Web",
+        budget="$10k",
+        execution_status="Ready",
+        agent_outputs=placeholder,
+    )
+    db_session.add(project)
+    db_session.commit()
+
+    called = []
+
+    def track(name, factory):
+        def _fn(*args, **kwargs):
+            called.append(name)
+            return factory()
+        return _fn
+
+    with patch("app.orchestration.graph.run_ceo_agent", side_effect=track("ceo", make_valid_ceo)), \
+         patch("app.orchestration.graph.run_market_agent", side_effect=track("market", make_valid_market)), \
+         patch("app.orchestration.graph.run_product_agent", side_effect=track("product", make_valid_product)), \
+         patch("app.orchestration.graph.run_architecture_agent", side_effect=track("architecture", make_valid_architecture)), \
+         patch("app.orchestration.graph.run_marketing_agent", side_effect=track("marketing", make_valid_marketing)), \
+         patch("app.orchestration.graph.run_finance_agent", side_effect=track("finance", make_valid_finance)):
+
+        def session_factory():
+            return db_session
+
+        final_state = execute_orchestration_sync("proj-placeholder-override", session_factory)
+
+    assert called == ["ceo", "market", "product", "architecture", "marketing", "finance"]
+    assert final_state["execution_status"] == "completed"
+    db_session.expire_all()
+    updated = db_session.query(Project).filter(Project.id == "proj-placeholder-override").first()
+    assert updated.agent_outputs["ceo"]["executiveSummary"] == "Visionary orchestrator for autonomous logistics."
+
+
+def test_created_project_starts_with_empty_agent_outputs(client: TestClient, registered_user):
+    """POST /projects without explicit outputs starts empty instead of fabricating placeholders."""
+    res = client.post(
+        "/projects",
+        headers=registered_user["headers"],
+        json={
+            "name": "Clean Empty Venture",
+            "startup_idea": "Should begin with empty agent_outputs until agents execute.",
+        },
+    )
+    assert res.status_code == 201
+    data = res.json()
+    assert data["execution_status"] == "Ready"
+    assert data["agent_outputs"] == {}
+    assert data["blueprint"] == {}
+
+
+def test_global_orchestrator_timeout_halts_and_preserves_completed_outputs(db_session, monkeypatch):
+    """When ORCHESTRATOR_TIMEOUT_SECONDS expires mid-run, pipeline halts and preserves completed agents."""
+    import time
+
+    monkeypatch.setenv("ORCHESTRATOR_TIMEOUT_SECONDS", "1")
+    from app.config import get_settings
+    get_settings.cache_clear()
+
+    project = Project(
+        id="proj-global-timeout",
+        name="Timeout Venture",
+        startup_idea="Testing global orchestration timeout enforcement.",
+        industry="FinTech",
+        target_audience="Teams",
+        platform="Web",
+        budget="15000",
+        execution_status="Ready",
+        agent_outputs={},
+    )
+    db_session.add(project)
+    db_session.commit()
+
+    called = []
+
+    def slow_ceo(*args, **kwargs):
+        called.append("ceo")
+        time.sleep(1.15)
+        return make_valid_ceo()
+
+    def should_not_run_market(*args, **kwargs):
+        called.append("market")
+        return make_valid_market()
+
+    try:
+        with patch("app.orchestration.graph.run_ceo_agent", side_effect=slow_ceo), \
+             patch("app.orchestration.graph.run_market_agent", side_effect=should_not_run_market):
+
+            def session_factory():
+                return db_session
+
+            final_state = execute_orchestration_sync("proj-global-timeout", session_factory)
+
+        assert called == ["ceo"]
+        assert final_state["execution_status"] == "failed"
+        assert "global orchestration timeout" in (final_state.get("error") or "").lower()
+        assert final_state.get("ceo") is not None
+        assert final_state.get("market") is None
+
+        db_session.expire_all()
+        updated = db_session.query(Project).filter(Project.id == "proj-global-timeout").first()
+        assert updated.execution_status == "failed"
+        assert "ceo" in updated.agent_outputs
+        assert "market" not in updated.agent_outputs
+    finally:
+        monkeypatch.delenv("ORCHESTRATOR_TIMEOUT_SECONDS", raising=False)
+        get_settings.cache_clear()
+
+
+def test_retry_after_failure_resumes_without_duplicating_completed_agents(db_session):
+    """Retrying a failed workflow resumes from the pending agent without duplicating completed ones."""
+    project = Project(
+        id="proj-retry-dedupe",
+        name="Retry Resume Venture",
+        startup_idea="Testing clean resumption after mid-pipeline failure.",
+        industry="B2B SaaS",
+        target_audience="Founders",
+        platform="Web",
+        budget="25000",
+        execution_status="Ready",
+        agent_outputs={},
+    )
+    db_session.add(project)
+    db_session.commit()
+
+    run1_calls = []
+
+    def fail_product(*args, **kwargs):
+        run1_calls.append("product")
+        raise RuntimeError("503 Service Unavailable")
+
+    with patch("app.orchestration.graph.run_ceo_agent", side_effect=lambda *a, **kw: (run1_calls.append("ceo"), make_valid_ceo())[1]), \
+         patch("app.orchestration.graph.run_market_agent", side_effect=lambda *a, **kw: (run1_calls.append("market"), make_valid_market())[1]), \
+         patch("app.orchestration.graph.run_product_agent", side_effect=fail_product):
+        first_state = execute_orchestration_sync("proj-retry-dedupe", lambda: db_session)
+
+    assert run1_calls == ["ceo", "market", "product"]
+    assert first_state["execution_status"] == "failed"
+    assert first_state["failed_agent"] == "product"
+
+    run2_calls = []
+    with patch("app.orchestration.graph.run_ceo_agent", side_effect=lambda *a, **kw: (run2_calls.append("ceo"), make_valid_ceo())[1]), \
+         patch("app.orchestration.graph.run_market_agent", side_effect=lambda *a, **kw: (run2_calls.append("market"), make_valid_market())[1]), \
+         patch("app.orchestration.graph.run_product_agent", side_effect=lambda *a, **kw: (run2_calls.append("product"), make_valid_product())[1]), \
+         patch("app.orchestration.graph.run_architecture_agent", side_effect=lambda *a, **kw: (run2_calls.append("architecture"), make_valid_architecture())[1]), \
+         patch("app.orchestration.graph.run_marketing_agent", side_effect=lambda *a, **kw: (run2_calls.append("marketing"), make_valid_marketing())[1]), \
+         patch("app.orchestration.graph.run_finance_agent", side_effect=lambda *a, **kw: (run2_calls.append("finance"), make_valid_finance())[1]):
+        second_state = execute_orchestration_sync("proj-retry-dedupe", lambda: db_session)
+
+    assert run2_calls == ["product", "architecture", "marketing", "finance"]
+    assert second_state["execution_status"] == "completed"
+    assert sorted(second_state["completed_agents"]) == [
+        "architecture",
+        "ceo",
+        "finance",
+        "market",
+        "marketing",
+        "product",
+    ]
+    assert len(second_state["completed_agents"]) == 6
 

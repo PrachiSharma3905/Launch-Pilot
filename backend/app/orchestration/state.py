@@ -21,6 +21,8 @@ def sanitize_error(exc: Exception) -> str:
     cls_name = exc.__class__.__name__.lower()
     lower = msg.lower()
 
+    if "global orchestration timeout" in lower:
+        return "Workflow exceeded the global orchestration timeout. Completed agent outputs were preserved."
     if "geminiconfigurationerror" in cls_name or "geminiconfigurationerror" in lower or "api_key is not configured" in lower:
         return "AI service is not configured on the server. GEMINI_API_KEY is required."
     if "geminiautherror" in cls_name or "geminiautherror" in lower or "api key not valid" in lower or "unauthenticated" in lower:
@@ -66,3 +68,7 @@ class OrchestrationState(TypedDict, total=False):
 
     # Optional dependency-injected LLM client (used for unit test mocks)
     client: Any
+
+    # Global orchestration deadline (time.monotonic() epoch seconds)
+    deadline_monotonic: Optional[float]
+    orchestrator_timeout_seconds: int

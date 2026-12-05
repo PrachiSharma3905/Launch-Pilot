@@ -1,24 +1,31 @@
 "use client";
 
-import React, { useState, useEffect, Suspense } from "react";
+import React, { useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   Sparkles,
   ArrowRight,
   ArrowLeft,
-  Database,
 } from "lucide-react";
 import { Sidebar } from "@/components/Sidebar";
+import { ProtectedRoute } from "@/components/ProtectedRoute";
+import { CurrencySelector } from "@/components/CurrencySelector";
 import {
   IndustryType,
+  PredefinedIndustryType,
   PlatformType,
-  BudgetType,
   ProjectFormData,
 } from "@/types/project";
 import { createProjectApi } from "@/lib/api";
+import { formatCurrencyAmount, parseBudgetInput } from "@/lib/budget";
+import {
+  DEFAULT_CURRENCY,
+  getCurrencyMeta,
+  isValidIsoCurrencyCode,
+} from "@/lib/currencies";
 
-const INDUSTRIES: IndustryType[] = [
+const INDUSTRIES: PredefinedIndustryType[] = [
   "B2B SaaS",
   "FinTech",
   "HealthTech",
@@ -30,6 +37,23 @@ const INDUSTRIES: IndustryType[] = [
   "Other",
 ];
 
+function validateCustomIndustry(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return "Please specify your industry when 'Other' is selected.";
+  }
+  if (trimmed.toLowerCase() === "other") {
+    return "Please enter a specific industry name rather than 'Other'.";
+  }
+  if (trimmed.length < 2) {
+    return "Custom industry must be at least 2 characters.";
+  }
+  if (trimmed.length > 100) {
+    return "Custom industry must be 100 characters or fewer.";
+  }
+  return null;
+}
+
 const PLATFORMS: PlatformType[] = [
   "Web Application (SaaS)",
   "Mobile App (iOS & Android)",
@@ -39,39 +63,74 @@ const PLATFORMS: PlatformType[] = [
   "Desktop Software",
 ];
 
-const BUDGETS: BudgetType[] = [
-  "< $10,000 (Bootstrapped)",
-  "$10,000 - $50,000 (Pre-Seed / Angel)",
-  "$50,000 - $250,000 (Seed Funded)",
-  "$250,000+ (Series A / Venture)",
-];
-
 function NewProjectFormContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const prefillIdea = searchParams.get("idea") || "";
 
-  const [formData, setFormData] = useState<ProjectFormData>({
-    title: "",
-    idea: "",
+  const [formData, setFormData] = useState<{
+    title: string;
+    idea: string;
+    industry: IndustryType;
+    targetAudience: string;
+    platform: PlatformType;
+  }>(() => ({
+    title: prefillIdea ? prefillIdea.slice(0, 32) + "..." : "",
+    idea: prefillIdea,
     industry: "B2B SaaS",
     targetAudience: "",
-    budget: "$10,000 - $50,000 (Pre-Seed / Angel)",
     platform: "Web Application (SaaS)",
-  });
+  }));
 
+  const [budgetInput, setBudgetInput] = useState("");
+  const [currency, setCurrency] = useState<string>(DEFAULT_CURRENCY);
+  const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [customIndustry, setCustomIndustry] = useState("");
+  const [industryError, setIndustryError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const prefillIdea = searchParams.get("idea");
-    if (prefillIdea) {
-      setFormData((prev) => ({
-        ...prev,
-        idea: prefillIdea,
-        title: prev.title || prefillIdea.slice(0, 32) + "...",
-      }));
+  const selectedCurrencyMeta = getCurrencyMeta(currency);
+  const isOtherIndustry = formData.industry === "Other";
+
+  const handleIndustrySelect = (nextIndustry: PredefinedIndustryType) => {
+    setFormData((prev) => ({ ...prev, industry: nextIndustry }));
+    if (nextIndustry !== "Other") {
+      setCustomIndustry("");
+      setIndustryError(null);
     }
-  }, [searchParams]);
+  };
+
+  const handleCustomIndustryChange = (value: string) => {
+    setCustomIndustry(value);
+    if (industryError && validateCustomIndustry(value) === null) {
+      setIndustryError(null);
+    }
+  };
+
+  const handleCustomIndustryBlur = () => {
+    if (!isOtherIndustry) return;
+    setIndustryError(validateCustomIndustry(customIndustry));
+  };
+
+  const handleBudgetChange = (value: string) => {
+    setBudgetInput(value);
+    if (budgetError) {
+      const check = parseBudgetInput(value, currency);
+      if (check.valid) {
+        setBudgetError(null);
+      }
+    }
+  };
+
+  const handleBudgetBlur = () => {
+    if (!budgetInput.trim()) {
+      setBudgetError("Estimated budget is required.");
+      return;
+    }
+    const check = parseBudgetInput(budgetInput, currency);
+    setBudgetError(check.valid ? null : check.error || "Invalid budget amount.");
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -80,6 +139,34 @@ function NewProjectFormContent() {
       return;
     }
 
+    let resolvedIndustry: IndustryType = formData.industry;
+    if (isOtherIndustry) {
+      const customErr = validateCustomIndustry(customIndustry);
+      if (customErr) {
+        setIndustryError(customErr);
+        setError(customErr);
+        return;
+      }
+      resolvedIndustry = customIndustry.trim();
+    }
+    setIndustryError(null);
+
+    if (!isValidIsoCurrencyCode(currency)) {
+      const message = "Please select a valid ISO 4217 budget currency.";
+      setBudgetError(message);
+      setError(message);
+      return;
+    }
+
+    const parsedBudget = parseBudgetInput(budgetInput, currency);
+    if (!parsedBudget.valid || parsedBudget.value === null) {
+      const message = parsedBudget.error || "Please enter a valid positive budget.";
+      setBudgetError(message);
+      setError(message);
+      return;
+    }
+
+    setBudgetError(null);
     setIsSubmitting(true);
     setError(null);
 
@@ -88,10 +175,15 @@ function NewProjectFormContent() {
         formData.title.trim() ||
         formData.idea.split(" ").slice(0, 4).join(" ") + " AI";
 
-      const created = await createProjectApi({
+      const payload: ProjectFormData = {
         ...formData,
+        industry: resolvedIndustry,
         title: generatedTitle,
-      });
+        budget: parsedBudget.value,
+        budget_currency: currency,
+      };
+
+      const created = await createProjectApi(payload);
 
       router.push(`/projects/${created.id}`);
     } catch (err: unknown) {
@@ -131,17 +223,6 @@ function NewProjectFormContent() {
           <p className="text-sm text-slate-500 dark:text-slate-400">
             Provide the foundational parameters of your startup idea. Our 6 specialist AI agents will generate a comprehensive strategic and technical blueprint.
           </p>
-        </div>
-
-        {/* Database Persistence Notice */}
-        <div className="mb-8 p-3.5 rounded-xl border border-indigo-200/70 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/40 text-xs text-indigo-900 dark:text-indigo-200 flex items-start gap-3">
-          <Database className="w-4 h-4 text-indigo-600 dark:text-indigo-400 flex-shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <p className="font-semibold">FastAPI Database Persistence Connected:</p>
-            <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-              When submitted, this venture will be validated by Pydantic and persisted directly to the SQLite database via <code>POST /projects</code>.
-            </p>
-          </div>
         </div>
 
         {error && (
@@ -191,12 +272,16 @@ function NewProjectFormContent() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {/* Industry */}
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
+                <label
+                  htmlFor="industry-select"
+                  className="block text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5"
+                >
                   Industry / Sector <span className="text-rose-500">*</span>
                 </label>
                 <select
+                  id="industry-select"
                   value={formData.industry}
-                  onChange={(e) => setFormData({ ...formData, industry: e.target.value as IndustryType })}
+                  onChange={(e) => handleIndustrySelect(e.target.value as PredefinedIndustryType)}
                   className="w-full px-3.5 py-2.5 rounded-xl text-sm border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                 >
                   {INDUSTRIES.map((ind) => (
@@ -205,6 +290,38 @@ function NewProjectFormContent() {
                     </option>
                   ))}
                 </select>
+
+                {isOtherIndustry && (
+                  <div className="mt-3">
+                    <label
+                      htmlFor="custom-industry"
+                      className="block text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5"
+                    >
+                      Specify Your Industry <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      id="custom-industry"
+                      name="customIndustry"
+                      type="text"
+                      required={isOtherIndustry}
+                      maxLength={100}
+                      placeholder="e.g. Real Estate / PropTech, LegalTech, FoodTech, SportsTech"
+                      value={customIndustry}
+                      onChange={(e) => handleCustomIndustryChange(e.target.value)}
+                      onBlur={handleCustomIndustryBlur}
+                      aria-invalid={Boolean(industryError)}
+                      className={`w-full px-3.5 py-2.5 rounded-xl text-sm border bg-slate-50/50 dark:bg-slate-950/50 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 ${industryError
+                        ? "border-rose-400 dark:border-rose-700 focus:ring-rose-500/20 focus:border-rose-500"
+                        : "border-slate-200 dark:border-slate-800 focus:ring-indigo-500/20 focus:border-indigo-500"
+                        }`}
+                    />
+                    {industryError && (
+                      <p className="mt-1.5 text-xs text-rose-600 dark:text-rose-400">
+                        {industryError}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Preferred Platform */}
@@ -240,32 +357,51 @@ function NewProjectFormContent() {
               />
             </div>
 
-            {/* Budget Range */}
+            {/* Custom Estimated Budget with Searchable Multi-Currency Selector */}
             <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-2">
-                Initial Budget / Capital Stage <span className="text-rose-500">*</span>
+              <label
+                htmlFor="estimated-budget"
+                className="block text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5"
+              >
+                Initial Estimated Budget ({selectedCurrencyMeta.code}) <span className="text-rose-500">*</span>
               </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {BUDGETS.map((b) => (
-                  <label
-                    key={b}
-                    className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer transition-all ${
-                      formData.budget === b
-                        ? "border-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/50 text-indigo-950 dark:text-indigo-100 font-medium"
-                        : "border-slate-200 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-950/30 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/40"
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="budget"
-                      value={b}
-                      checked={formData.budget === b}
-                      onChange={() => setFormData({ ...formData, budget: b })}
-                      className="text-indigo-600 focus:ring-indigo-500"
-                    />
-                    <span className="text-xs">{b}</span>
-                  </label>
-                ))}
+              <div
+                className={`flex items-stretch rounded-xl border bg-slate-50/50 dark:bg-slate-950/50 focus-within:ring-2 transition-colors ${budgetError
+                  ? "border-rose-400 dark:border-rose-700 focus-within:ring-rose-500/20 focus-within:border-rose-500"
+                  : "border-slate-200 dark:border-slate-800 focus-within:ring-indigo-500/20 focus-within:border-indigo-500"
+                  }`}
+              >
+                <span
+                  data-testid="budget-currency-symbol"
+                  title={selectedCurrencyMeta.name}
+                  className="inline-flex items-center justify-center min-w-[2.75rem] px-3 text-sm font-bold text-indigo-600 dark:text-indigo-400 border-r border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900/70 rounded-l-xl select-none"
+                >
+                  {selectedCurrencyMeta.symbol}
+                </span>
+                <input
+                  id="estimated-budget"
+                  name="budget"
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  placeholder="Enter estimated budget"
+                  value={budgetInput}
+                  onChange={(e) => handleBudgetChange(e.target.value)}
+                  onBlur={handleBudgetBlur}
+                  aria-invalid={Boolean(budgetError)}
+                  className="flex-1 min-w-0 px-3.5 py-2.5 bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+                />
+                <CurrencySelector
+                  value={currency}
+                  disabled={isSubmitting}
+                  onChange={(nextCode) => {
+                    setCurrency(nextCode);
+                    if (budgetError && budgetInput.trim()) {
+                      const check = parseBudgetInput(budgetInput, nextCode);
+                      if (check.valid) setBudgetError(null);
+                    }
+                  }}
+                />
               </div>
             </div>
           </div>
@@ -305,8 +441,10 @@ function NewProjectFormContent() {
 
 export default function NewProjectPage() {
   return (
-    <Suspense fallback={<div className="p-10 text-center text-sm text-slate-500">Loading form...</div>}>
-      <NewProjectFormContent />
-    </Suspense>
+    <ProtectedRoute>
+      <Suspense fallback={<div className="p-10 text-center text-sm text-slate-500">Loading form...</div>}>
+        <NewProjectFormContent />
+      </Suspense>
+    </ProtectedRoute>
   );
 }

@@ -8,7 +8,7 @@ class UserRegister(BaseModel):
 
     name: str = Field(..., min_length=1, max_length=255)
     email: EmailStr
-    password: str = Field(..., min_length=8, max_length=128)
+    password: str = Field(..., min_length=8, max_length=72)
 
     @field_validator("name")
     @classmethod
@@ -23,6 +23,8 @@ class UserRegister(BaseModel):
     def password_strength(cls, value: str) -> str:
         if len(value) < 8:
             raise ValueError("Password must be at least 8 characters.")
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Password must not exceed 72 bytes.")
         if value.strip() != value:
             raise ValueError("Password cannot start or end with whitespace.")
         return value

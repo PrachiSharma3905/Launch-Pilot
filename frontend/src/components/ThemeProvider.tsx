@@ -21,17 +21,19 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
-    // Check saved theme or system preference
-    const saved = localStorage.getItem("launchpilot_theme") as Theme | null;
-    if (saved === "light" || saved === "dark") {
-      setThemeState(saved);
-      document.documentElement.classList.toggle("dark", saved === "dark");
-    } else {
-      // Default to dark for a high-end modern SaaS aesthetic
-      setThemeState("dark");
-      document.documentElement.classList.add("dark");
-    }
-    setMounted(true);
+    const id = window.requestAnimationFrame(() => {
+      const saved = localStorage.getItem("launchpilot_theme") as Theme | null;
+      if (saved === "light" || saved === "dark") {
+        setThemeState(saved);
+        document.documentElement.classList.toggle("dark", saved === "dark");
+      } else {
+        // Default to dark for a high-end modern SaaS aesthetic
+        setThemeState("dark");
+        document.documentElement.classList.add("dark");
+      }
+      setMounted(true);
+    });
+    return () => window.cancelAnimationFrame(id);
   }, []);
 
   const setTheme = (newTheme: Theme) => {

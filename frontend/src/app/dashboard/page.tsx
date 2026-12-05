@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   PlusCircle,
@@ -17,17 +17,19 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { Sidebar } from "@/components/Sidebar";
+import { ProtectedRoute } from "@/components/ProtectedRoute";
 import { Project } from "@/types/project";
 import { fetchProjects, deleteProjectApi } from "@/lib/api";
+import { formatBudgetDisplay } from "@/lib/budget";
 
-export default function DashboardPage() {
+function DashboardContent() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedIndustry, setSelectedIndustry] = useState<string>("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadProjects = async () => {
+  const loadProjects = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -42,10 +44,35 @@ export default function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadProjects();
+    let active = true;
+    const initialLoad = async () => {
+      try {
+        const data = await fetchProjects();
+        if (active) {
+          setProjects(data);
+          setError(null);
+        }
+      } catch (err: unknown) {
+        if (active) {
+          const message =
+            err instanceof Error
+              ? err.message
+              : "Failed to connect to FastAPI backend at /projects";
+          setError(message);
+        }
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    };
+    void initialLoad();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleDelete = async (id: string, e: React.MouseEvent) => {
@@ -70,6 +97,7 @@ export default function DashboardPage() {
     const matchesSearch =
       project.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
       project.idea.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      project.industry.toLowerCase().includes(searchQuery.toLowerCase()) ||
       project.targetAudience.toLowerCase().includes(searchQuery.toLowerCase());
 
     const matchesIndustry =
@@ -185,14 +213,6 @@ export default function DashboardPage() {
               ))}
             </select>
           </div>
-        </div>
-
-        {/* Database Persistence Status Badge */}
-        <div className="mb-6 p-3 rounded-xl border border-emerald-200/60 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/30 text-xs text-emerald-900 dark:text-emerald-200 flex items-start gap-2.5">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0 mt-0.5" />
-          <p>
-            <strong>SQLite Database Persistence Active:</strong> All projects are loaded directly from FastAPI endpoint <code>GET /projects</code> and persist in the local database.
-          </p>
         </div>
 
         {/* LOADING STATE */}
@@ -323,7 +343,11 @@ export default function DashboardPage() {
                     <div className="flex justify-between">
                       <span className="text-slate-400">Budget:</span>
                       <span className="font-medium text-slate-700 dark:text-slate-300">
-                        {project.budget}
+                        {formatBudgetDisplay(
+                          project.budget,
+                          project.budgetAmount ?? project.budget_amount,
+                          project.budgetCurrency ?? project.budget_currency
+                        )}
                       </span>
                     </div>
                   </div>
@@ -334,19 +358,26 @@ export default function DashboardPage() {
                       Agents Generated:
                     </div>
                     <div className="flex flex-wrap gap-1">
-                      {["CEO", "Market", "Product", "Arch", "Growth", "Finance"].map((tag, i) => {
-                        const isFailed = project.execution_status === "failed" || project.status === "failed";
-                        const isDone = !isFailed || i < 2;
+                      {[
+                        { key: "ceo", label: "CEO" },
+                        { key: "market", label: "Market" },
+                        { key: "product", label: "Product" },
+                        { key: "architecture", label: "Arch" },
+                        { key: "marketing", label: "Growth" },
+                        { key: "finance", label: "Finance" },
+                      ].map((agent) => {
+                        const blueprintRecord = (project.blueprint || {}) as unknown as Record<string, unknown>;
+                        const isDone = Boolean(blueprintRecord[agent.key]);
                         return (
                           <span
-                            key={i}
+                            key={agent.key}
                             className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${
                               isDone
                                 ? "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200/50 dark:border-emerald-800/50"
                                 : "bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200/50 dark:border-slate-700/50"
                             }`}
                           >
-                            {isDone ? `✓ ${tag}` : `⏳ ${tag}`}
+                            {isDone ? `✓ ${agent.label}` : `⏳ ${agent.label}`}
                           </span>
                         );
                       })}
@@ -356,13 +387,19 @@ export default function DashboardPage() {
 
                 {/* Card Actions */}
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                  <button
-                    onClick={(e) => handleDelete(project.id, e)}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors"
-                    title="Delete project"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {project.isDemo || project.is_demo ? (
+                    <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 px-1">
+                      Read-only demo
+                    </span>
+                  ) : (
+                    <button
+                      onClick={(e) => handleDelete(project.id, e)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors"
+                      title="Delete project"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
 
                   <Link
                     href={`/projects/${project.id}`}
@@ -378,5 +415,13 @@ export default function DashboardPage() {
         )}
       </main>
     </div>
+  );
+}
+
+export default function DashboardPage() {
+  return (
+    <ProtectedRoute>
+      <DashboardContent />
+    </ProtectedRoute>
   );
 }
